@@ -1254,5 +1254,17 @@ dotnet ef database update --project backend/src/EventLand.Infrastructure --start
    - Forwarded caller `returnUrl` (e.g. `http://localhost:5173/payments/return`) into `PayProClient.CreateOrderAsync` (`Ecommerce_return_url`), falling back to `PayProOptions.ReturnUrl`.
    - Allowed voucher-only PayPro Demo responses (`ConnectPayId` / `PayProId`) even when `Click2PayUrl` is omitted, enabling both Click2Pay redirect and OTC/QR voucher flows.
 
+#### Post-Phase 16: PayPro Gateway Always-Enabled (Removed Coming Soon & Toggle)
+
+1. **Removed Coming Soon View & Admin Toggle**:
+   - Removed `frontend/src/services/checkoutSettings.js` and `frontend/src/tests/checkoutSettings.test.js`.
+   - Removed the Coming Soon holding view and Admin In-Modal Switcher from [`CheckoutModal.jsx`](file:///d:/Projects/EventLand/frontend/src/components/CheckoutModal.jsx) so PayPro Online Checkout is always live.
+   - Removed the Enable/Disable PayPro Checkout control card from [`PayProAdminPanel.jsx`](file:///d:/Projects/EventLand/frontend/src/components/PayProAdminPanel.jsx) and updated [`AdminDashboard.jsx`](file:///d:/Projects/EventLand/frontend/src/components/AdminDashboard.jsx) to show static `Live` status on the PayPro Gateway tab.
+   - Restored direct `Book Tickets Now` / `Proceed to Checkout` / `Confirm & Pay` labels in [`EventDetailPage.jsx`](file:///d:/Projects/EventLand/frontend/src/components/EventDetailPage.jsx) and [`InteractiveSeatPicker.jsx`](file:///d:/Projects/EventLand/frontend/src/components/InteractiveSeatPicker.jsx).
+
+- **Verification Status**:
+  - Frontend Unit Tests: **20/20 tests passing (100% green)**.
+  - Frontend Production Build: **0 errors** via Vite.
+
 ---
-*Last Updated: November 2026 (PayPro Demo Checkout Captcha & ReturnUrl Setup Complete; 188 Backend Tests Green on .NET 10, 23 Frontend Tests Green, Clean Vite Build)*
+*Last Updated: November 2026 (PayPro Gateway Always-Enabled with Coming Soon & Toggle Removed; 188 Backend Tests Green on .NET 10, 20 Frontend Tests Green, Clean Vite Build)*
