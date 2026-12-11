@@ -16,7 +16,7 @@ using Xunit;
 
 public class PayProApiClientTests
 {
-    private readonly IOptions<PayProOptions> _options = Options.Create(new PayProOptions
+    private readonly IOptionsMonitor<PayProOptions> _options = StaticOptionsMonitor.Create(new PayProOptions
     {
         BaseUrl = "https://demoapi.paypro.com.pk",
         ClientId = "8mZHsWr6QZpcmpe",
@@ -118,7 +118,7 @@ public class PayProApiClientTests
 
         var httpClient = new HttpClient(handler) { BaseAddress = new Uri("https://demoapi.paypro.com.pk") };
         var memoryCache = new MemoryCache(new MemoryCacheOptions());
-        memoryCache.Set($"PayPro_Token_{_options.Value.ClientId}", "cached-token");
+        memoryCache.Set($"PayPro_Token_{_options.CurrentValue.ClientId}", "cached-token");
         var tokenProvider = new PayProAuthTokenProvider(httpClient, _options, memoryCache, NullLogger<PayProAuthTokenProvider>.Instance);
         var client = new PayProApiClient(httpClient, tokenProvider, _options, NullLogger<PayProApiClient>.Instance);
 
@@ -146,7 +146,7 @@ public class PayProApiClientTests
 
         var httpClient = new HttpClient(handler) { BaseAddress = new Uri("https://demoapi.paypro.com.pk") };
         var memoryCache = new MemoryCache(new MemoryCacheOptions());
-        memoryCache.Set($"PayPro_Token_{_options.Value.ClientId}", "token");
+        memoryCache.Set($"PayPro_Token_{_options.CurrentValue.ClientId}", "token");
         var tokenProvider = new PayProAuthTokenProvider(httpClient, _options, memoryCache, NullLogger<PayProAuthTokenProvider>.Instance);
         var client = new PayProApiClient(httpClient, tokenProvider, _options, NullLogger<PayProApiClient>.Instance);
 
@@ -187,7 +187,7 @@ public class PayProApiClientTests
 
         var httpClient = new HttpClient(handler) { BaseAddress = new Uri("https://demoapi.paypro.com.pk") };
         var memoryCache = new MemoryCache(new MemoryCacheOptions());
-        memoryCache.Set($"PayPro_Token_{_options.Value.ClientId}", "token");
+        memoryCache.Set($"PayPro_Token_{_options.CurrentValue.ClientId}", "token");
         var tokenProvider = new PayProAuthTokenProvider(httpClient, _options, memoryCache, NullLogger<PayProAuthTokenProvider>.Instance);
         var client = new PayProApiClient(httpClient, tokenProvider, _options, NullLogger<PayProApiClient>.Instance);
 
@@ -224,7 +224,7 @@ public class PayProApiClientTests
 
         var httpClient = new HttpClient(handler) { BaseAddress = new Uri("https://demoapi.paypro.com.pk") };
         var memoryCache = new MemoryCache(new MemoryCacheOptions());
-        memoryCache.Set($"PayPro_Token_{_options.Value.ClientId}", "token");
+        memoryCache.Set($"PayPro_Token_{_options.CurrentValue.ClientId}", "token");
         var tokenProvider = new PayProAuthTokenProvider(httpClient, _options, memoryCache, NullLogger<PayProAuthTokenProvider>.Instance);
         var client = new PayProApiClient(httpClient, tokenProvider, _options, NullLogger<PayProApiClient>.Instance);
 
@@ -251,7 +251,7 @@ public class PayProApiClientTests
 
         var httpClient = new HttpClient(handler) { BaseAddress = new Uri("https://demoapi.paypro.com.pk") };
         var memoryCache = new MemoryCache(new MemoryCacheOptions());
-        memoryCache.Set($"PayPro_Token_{_options.Value.ClientId}", "token");
+        memoryCache.Set($"PayPro_Token_{_options.CurrentValue.ClientId}", "token");
         var tokenProvider = new PayProAuthTokenProvider(httpClient, _options, memoryCache, NullLogger<PayProAuthTokenProvider>.Instance);
         var client = new PayProApiClient(httpClient, tokenProvider, _options, NullLogger<PayProApiClient>.Instance);
 

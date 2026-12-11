@@ -107,14 +107,3 @@ public class PayProOptions
         return $"[PayProOptions: Environment={Environment}, BaseUrl={GetNormalizedBaseUrl()}, ClientId={maskedClient}, Username={maskedUser}, ClientSecret={maskedSecret}, Password={maskedPassword}]";
     }
 }
-
-/// <summary>
-/// Wraps a static IOptions instance as an IOptionsMonitor for unit test construction.
-/// </summary>
-public sealed class StaticPayProOptionsMonitor : Microsoft.Extensions.Options.IOptionsMonitor<PayProOptions>
-{
-    public StaticPayProOptionsMonitor(PayProOptions currentValue) => CurrentValue = currentValue;
-    public PayProOptions CurrentValue { get; }
-    public PayProOptions Get(string? name) => CurrentValue;
-    public IDisposable? OnChange(Action<PayProOptions, string?> listener) => null;
-}

@@ -29,7 +29,6 @@ public class PayProAuthTokenProvider : IPayProAuthTokenProvider, IDisposable
     private readonly IDisposable? _optionsChangeListener;
     private bool _disposed;
 
-    [ActivatorUtilitiesConstructor]
     public PayProAuthTokenProvider(
         HttpClient httpClient,
         IOptionsMonitor<PayProOptions> optionsMonitor,
@@ -41,15 +40,6 @@ public class PayProAuthTokenProvider : IPayProAuthTokenProvider, IDisposable
         _cache = cache;
         _logger = logger;
         _optionsChangeListener = _optionsMonitor.OnChange((_, _) => InvalidateToken());
-    }
-
-    public PayProAuthTokenProvider(
-        HttpClient httpClient,
-        IOptions<PayProOptions> options,
-        IMemoryCache cache,
-        ILogger<PayProAuthTokenProvider> logger)
-        : this(httpClient, new StaticPayProOptionsMonitor(options.Value), cache, logger)
-    {
     }
 
     private PayProOptions _options => _optionsMonitor.CurrentValue;

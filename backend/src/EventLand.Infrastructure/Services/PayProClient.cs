@@ -41,7 +41,6 @@ public class PayProClient : IPayProClient, IDisposable
     private readonly IDisposable? _optionsChangeListener;
     private bool _disposed;
 
-    [ActivatorUtilitiesConstructor]
     public PayProClient(
         HttpClient httpClient,
         IOptionsMonitor<PayProOptions> optionsMonitor,
@@ -59,15 +58,6 @@ public class PayProClient : IPayProClient, IDisposable
         }
 
         _optionsChangeListener = _optionsMonitor.OnChange((_, _) => InvalidateToken());
-    }
-
-    public PayProClient(
-        HttpClient httpClient,
-        IOptions<PayProOptions> options,
-        IMemoryCache memoryCache,
-        ILogger<PayProClient> logger)
-        : this(httpClient, new StaticPayProOptionsMonitor(options.Value), memoryCache, logger)
-    {
     }
 
     private PayProOptions CurrentOptions => _optionsMonitor.CurrentValue;

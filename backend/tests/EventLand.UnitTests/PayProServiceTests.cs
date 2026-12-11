@@ -138,7 +138,7 @@ public class PayProServiceTests : IDisposable
     [Fact]
     public async Task PayProClient_GetAuthToken_CachesToken()
     {
-        var options = Options.Create(new PayProOptions
+        var options = StaticOptionsMonitor.Create(new PayProOptions
         {
             Environment = "Demo",
             BaseUrl = "http://demoapi.paypro.com.pk/",
@@ -173,7 +173,7 @@ public class PayProServiceTests : IDisposable
     [Fact]
     public async Task PayProClient_CreateOrderAsync_ParsesV2ResponseCorrectly()
     {
-        var options = Options.Create(new PayProOptions
+        var options = StaticOptionsMonitor.Create(new PayProOptions
         {
             Environment = "Demo",
             BaseUrl = "http://demoapi.paypro.com.pk/",
@@ -248,7 +248,7 @@ public class PayProServiceTests : IDisposable
         context.Bookings.Add(booking);
         await context.SaveChangesAsync();
 
-        var options = Options.Create(new PayProOptions
+        var options = StaticOptionsMonitor.Create(new PayProOptions
         {
             Environment = "Demo",
             BaseUrl = "http://demoapi.paypro.com.pk/",
@@ -332,7 +332,7 @@ public class PayProServiceTests : IDisposable
         context.Bookings.Add(booking);
         await context.SaveChangesAsync();
 
-        var options = Options.Create(new PayProOptions());
+        var options = StaticOptionsMonitor.Create(new PayProOptions());
         int createOrderCallCount = 0;
 
         var fakeHandler = new FakeHttpMessageHandler(req =>
@@ -387,7 +387,7 @@ public class PayProServiceTests : IDisposable
         context.Bookings.Add(booking);
         await context.SaveChangesAsync();
 
-        var options = Options.Create(new PayProOptions { Environment = "Demo" });
+        var options = StaticOptionsMonitor.Create(new PayProOptions { Environment = "Demo" });
 
         var fakeHandler = new FakeHttpMessageHandler(req =>
         {
@@ -456,7 +456,7 @@ public class PayProServiceTests : IDisposable
         context.Bookings.Add(booking);
         await context.SaveChangesAsync();
 
-        var options = Options.Create(new PayProOptions());
+        var options = StaticOptionsMonitor.Create(new PayProOptions());
         var httpClient = new HttpClient(new FakeHttpMessageHandler(r => new HttpResponseMessage(HttpStatusCode.OK)));
         var payProClient = new PayProClient(httpClient, options, new MemoryCache(new MemoryCacheOptions()), NullLogger<PayProClient>.Instance);
         var service = new PayProService(payProClient, options, context, context, new FakeNotificationService(), NullLogger<PayProService>.Instance);
@@ -504,7 +504,7 @@ public class PayProServiceTests : IDisposable
         context.Bookings.Add(booking);
         await context.SaveChangesAsync();
 
-        var options = Options.Create(new PayProOptions());
+        var options = StaticOptionsMonitor.Create(new PayProOptions());
         var httpClient = new HttpClient(new FakeHttpMessageHandler(r => new HttpResponseMessage(HttpStatusCode.OK)));
         var payProClient = new PayProClient(httpClient, options, new MemoryCache(new MemoryCacheOptions()), NullLogger<PayProClient>.Instance);
         var service = new PayProService(payProClient, options, context, context, new FakeNotificationService(), NullLogger<PayProService>.Instance);
@@ -580,7 +580,7 @@ public class PayProServiceTests : IDisposable
         context.PaymentTransactions.Add(tx);
         await context.SaveChangesAsync();
 
-        var options = Options.Create(new PayProOptions());
+        var options = StaticOptionsMonitor.Create(new PayProOptions());
         var payProClient = new PayProClient(new HttpClient(new FakeHttpMessageHandler(r => new HttpResponseMessage(HttpStatusCode.OK))), options, new MemoryCache(new MemoryCacheOptions()), NullLogger<PayProClient>.Instance);
         var payProService = new PayProService(payProClient, options, context, context, new FakeNotificationService(), NullLogger<PayProService>.Instance);
 
@@ -661,7 +661,7 @@ public class PayProServiceTests : IDisposable
     [Fact]
     public async Task PayProClient_On401Unauthorized_InvalidatesTokenAndRetriesOnce()
     {
-        var options = Options.Create(new PayProOptions
+        var options = StaticOptionsMonitor.Create(new PayProOptions
         {
             Environment = "Production",
             BaseUrl = "https://api.paypro.com.pk",
@@ -708,7 +708,7 @@ public class PayProServiceTests : IDisposable
     [Fact]
     public async Task PayProClient_ConcurrentTokenAcquisition_StampedeProtected()
     {
-        var options = Options.Create(new PayProOptions
+        var options = StaticOptionsMonitor.Create(new PayProOptions
         {
             Environment = "Production",
             BaseUrl = "https://api.paypro.com.pk",

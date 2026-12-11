@@ -32,7 +32,6 @@ public class PayProCallbackController : ControllerBase
     private readonly IOptionsMonitor<PayProOptions> _optionsMonitor;
     private readonly ILogger<PayProCallbackController> _logger;
 
-    [ActivatorUtilitiesConstructor]
     public PayProCallbackController(
         IOrderService orderService,
         IPayProDbContext dbContext,
@@ -43,15 +42,6 @@ public class PayProCallbackController : ControllerBase
         _dbContext = dbContext;
         _optionsMonitor = optionsMonitor;
         _logger = logger;
-    }
-
-    public PayProCallbackController(
-        IOrderService orderService,
-        IPayProDbContext dbContext,
-        IOptions<PayProOptions> options,
-        ILogger<PayProCallbackController> logger)
-        : this(orderService, dbContext, new StaticPayProOptionsMonitor(options.Value), logger)
-    {
     }
 
     private PayProOptions _options => _optionsMonitor.CurrentValue;

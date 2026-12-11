@@ -34,7 +34,6 @@ public class PayProService : IPayProService
     private readonly INotificationService _notificationService;
     private readonly ILogger<PayProService> _logger;
 
-    [ActivatorUtilitiesConstructor]
     public PayProService(
         IPayProClient payProClient,
         IOptionsMonitor<PayProOptions> optionsMonitor,
@@ -51,18 +50,6 @@ public class PayProService : IPayProService
         _notificationService = notificationService;
         _logger = logger;
         _cacheService = cacheService;
-    }
-
-    public PayProService(
-        IPayProClient payProClient,
-        IOptions<PayProOptions> options,
-        IApplicationDbContext context,
-        IPayProDbContext payProDbContext,
-        INotificationService notificationService,
-        ILogger<PayProService> logger,
-        ICacheService? cacheService = null)
-        : this(payProClient, new StaticPayProOptionsMonitor(options.Value), context, payProDbContext, notificationService, logger, cacheService)
-    {
     }
 
     private PayProOptions CurrentOptions => _optionsMonitor.CurrentValue;

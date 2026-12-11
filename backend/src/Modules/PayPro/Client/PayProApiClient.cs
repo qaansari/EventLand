@@ -34,7 +34,6 @@ public class PayProApiClient : IPayProApiClient
     private readonly IOptionsMonitor<PayProOptions> _optionsMonitor;
     private readonly ILogger<PayProApiClient> _logger;
 
-    [ActivatorUtilitiesConstructor]
     public PayProApiClient(
         HttpClient httpClient,
         IPayProAuthTokenProvider tokenProvider,
@@ -50,15 +49,6 @@ public class PayProApiClient : IPayProApiClient
         {
             _httpClient.Timeout = TimeSpan.FromSeconds(15);
         }
-    }
-
-    public PayProApiClient(
-        HttpClient httpClient,
-        IPayProAuthTokenProvider tokenProvider,
-        IOptions<PayProOptions> options,
-        ILogger<PayProApiClient> logger)
-        : this(httpClient, tokenProvider, new StaticPayProOptionsMonitor(options.Value), logger)
-    {
     }
 
     private PayProOptions _options => _optionsMonitor.CurrentValue;

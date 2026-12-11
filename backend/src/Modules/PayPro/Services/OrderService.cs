@@ -22,7 +22,6 @@ public class OrderService : IOrderService
     private readonly IOptionsMonitor<PayProOptions> _optionsMonitor;
     private readonly ILogger<OrderService> _logger;
 
-    [ActivatorUtilitiesConstructor]
     public OrderService(
         IPayProApiClient apiClient,
         IPayProDbContext dbContext,
@@ -35,16 +34,6 @@ public class OrderService : IOrderService
         _paidHandler = paidHandler;
         _optionsMonitor = optionsMonitor;
         _logger = logger;
-    }
-
-    public OrderService(
-        IPayProApiClient apiClient,
-        IPayProDbContext dbContext,
-        IPayProOrderPaidHandler paidHandler,
-        IOptions<PayProOptions> options,
-        ILogger<OrderService> logger)
-        : this(apiClient, dbContext, paidHandler, new StaticPayProOptionsMonitor(options.Value), logger)
-    {
     }
 
     private PayProOptions _options => _optionsMonitor.CurrentValue;

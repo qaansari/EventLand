@@ -27,7 +27,7 @@ public class TestPayProDbContext : DbContext, IPayProDbContext
 
 public class PayProCallbackControllerTests
 {
-    private readonly IOptions<PayProOptions> _options = Options.Create(new PayProOptions
+    private readonly IOptionsMonitor<PayProOptions> _options = StaticOptionsMonitor.Create(new PayProOptions
     {
         BaseUrl = "https://demoapi.paypro.com.pk",
         ClientId = "8mZHsWr6QZpcmpe",
@@ -189,7 +189,7 @@ public class PayProCallbackControllerTests
         using (conn)
         using (db)
         {
-            var emptyOptions = Options.Create(new PayProOptions());
+            var emptyOptions = StaticOptionsMonitor.Create(new PayProOptions());
             var orderService = new OrderService(null!, db, new DefaultPayProOrderPaidHandler(), emptyOptions, NullLogger<OrderService>.Instance);
             var controller = new PayProCallbackController(orderService, db, emptyOptions, NullLogger<PayProCallbackController>.Instance);
 

@@ -21,7 +21,6 @@ public class ReconciliationService : IReconciliationService
     private readonly IOptionsMonitor<PayProOptions> _optionsMonitor;
     private readonly ILogger<ReconciliationService> _logger;
 
-    [ActivatorUtilitiesConstructor]
     public ReconciliationService(
         IPayProApiClient apiClient,
         IPayProDbContext dbContext,
@@ -34,16 +33,6 @@ public class ReconciliationService : IReconciliationService
         _orderService = orderService;
         _optionsMonitor = optionsMonitor;
         _logger = logger;
-    }
-
-    public ReconciliationService(
-        IPayProApiClient apiClient,
-        IPayProDbContext dbContext,
-        IOrderService orderService,
-        IOptions<PayProOptions> options,
-        ILogger<ReconciliationService> logger)
-        : this(apiClient, dbContext, orderService, new StaticPayProOptionsMonitor(options.Value), logger)
-    {
     }
 
     private PayProOptions _options => _optionsMonitor.CurrentValue;
