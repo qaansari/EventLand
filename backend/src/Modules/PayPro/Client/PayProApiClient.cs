@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using EventLand.Modules.PayPro.Dtos;
 using EventLand.Modules.PayPro.Options;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -30,18 +31,19 @@ public class PayProApiClient : IPayProApiClient
 
     private readonly HttpClient _httpClient;
     private readonly IPayProAuthTokenProvider _tokenProvider;
-    private readonly PayProOptions _options;
+    private readonly IOptionsMonitor<PayProOptions> _optionsMonitor;
     private readonly ILogger<PayProApiClient> _logger;
 
+    [ActivatorUtilitiesConstructor]
     public PayProApiClient(
         HttpClient httpClient,
         IPayProAuthTokenProvider tokenProvider,
-        IOptions<PayProOptions> options,
+        IOptionsMonitor<PayProOptions> optionsMonitor,
         ILogger<PayProApiClient> logger)
     {
         _httpClient = httpClient;
         _tokenProvider = tokenProvider;
-        _options = options.Value;
+        _optionsMonitor = optionsMonitor;
         _logger = logger;
 
         if (_httpClient.Timeout == TimeSpan.FromSeconds(100))
@@ -50,14 +52,41 @@ public class PayProApiClient : IPayProApiClient
         }
     }
 
-    private string CleanPakistaniPhone(string? phone)
+    public PayProApiClient(
+        HttpClient httpClient,
+        IPayProAuthTokenProvider tokenProvider,
+        IOptions<PayProOptions> options,
+        ILogger<PayProApiClient> logger)
+        : this(httpClient, tokenProvider, new StaticPayProOptionsMonitor(options.Value), logger)
+    {
+    }
+
+    private PayProOptions _options => _optionsMonitor.CurrentValue;
+
+    private static string CleanPakistaniPhone(string? phone)
     {
         if (string.IsNullOrWhiteSpace(phone)) return string.Empty;
-        var digits = new string(phone.Where(char.IsDigit).ToArray());
-        if (digits.StartsWith("923") && digits.Length == 12) return "0" + digits.Substring(2);
-        if (digits.StartsWith("03") && digits.Length == 11) return digits;
-        if (digits.StartsWith("3") && digits.Length == 10) return "0" + digits;
-        if (digits.Length == 11) return digits;
+
+        Span<char> buffer = stackalloc char[16];
+        int count = 0;
+        foreach (char c in phone)
+        {
+            if (char.IsDigit(c))
+            {
+                if (count >= buffer.Length) break;
+                buffer[count++] = c;
+            }
+        }
+
+        var digits = buffer[..count];
+        if (digits.Length == 12 && digits.StartsWith("923"))
+            return string.Concat("0", digits[2..]);
+        if (digits.Length == 11 && digits.StartsWith("03"))
+            return new string(digits);
+        if (digits.Length == 10 && digits[0] == '3')
+            return string.Concat("0", digits);
+        if (digits.Length == 11)
+            return new string(digits);
         return string.Empty;
     }
 
@@ -94,17 +123,18 @@ public class PayProApiClient : IPayProApiClient
         CancellationToken cancellationToken)
     {
         var token = await _tokenProvider.GetTokenAsync(false, cancellationToken);
-        var request = requestFactory(token);
+        using var request = requestFactory(token);
 
         var response = await _httpClient.SendAsync(request, cancellationToken);
 
         if (response.StatusCode == HttpStatusCode.Unauthorized)
         {
+            response.Dispose();
             _logger.LogWarning("Received 401 Unauthorized from PayPro. Forcing token refresh and retrying once.");
             _tokenProvider.InvalidateToken();
             var freshToken = await _tokenProvider.GetTokenAsync(true, cancellationToken);
 
-            var retryRequest = requestFactory(freshToken);
+            using var retryRequest = requestFactory(freshToken);
             return await _httpClient.SendAsync(retryRequest, cancellationToken);
         }
 

@@ -144,7 +144,7 @@ export default function CloudflareTurnstile({
         } catch (e) {}
       }
     };
-  }, [siteKey, isCaptchaEnabled, theme, size, action, setCaptchaToken]);
+  }, [siteKey, isCaptchaEnabled, theme, size, action, setCaptchaToken, isolateState]);
 
   if (!isCaptchaEnabled) {
     return null;

@@ -6,7 +6,6 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using EventLand.Modules.PayPro.Dtos;
 using EventLand.Modules.PayPro.Entities;
@@ -17,6 +16,8 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -28,20 +29,32 @@ public class PayProCallbackController : ControllerBase
 {
     private readonly IOrderService _orderService;
     private readonly IPayProDbContext _dbContext;
-    private readonly PayProOptions _options;
+    private readonly IOptionsMonitor<PayProOptions> _optionsMonitor;
     private readonly ILogger<PayProCallbackController> _logger;
+
+    [ActivatorUtilitiesConstructor]
+    public PayProCallbackController(
+        IOrderService orderService,
+        IPayProDbContext dbContext,
+        IOptionsMonitor<PayProOptions> optionsMonitor,
+        ILogger<PayProCallbackController> logger)
+    {
+        _orderService = orderService;
+        _dbContext = dbContext;
+        _optionsMonitor = optionsMonitor;
+        _logger = logger;
+    }
 
     public PayProCallbackController(
         IOrderService orderService,
         IPayProDbContext dbContext,
         IOptions<PayProOptions> options,
         ILogger<PayProCallbackController> logger)
+        : this(orderService, dbContext, new StaticPayProOptionsMonitor(options.Value), logger)
     {
-        _orderService = orderService;
-        _dbContext = dbContext;
-        _options = options.Value;
-        _logger = logger;
     }
+
+    private PayProOptions _options => _optionsMonitor.CurrentValue;
 
     private static bool SecureCompare(string? a, string? b)
     {
@@ -51,24 +64,14 @@ public class PayProCallbackController : ControllerBase
         return CryptographicOperations.FixedTimeEquals(bytesA, bytesB);
     }
 
-    private static string RedactPasswordInJson(string? rawJson, string actualPassword)
+    private static string SerializeRedactedCallback(PayProCallbackRequestDto? dto)
     {
-        if (string.IsNullOrWhiteSpace(rawJson)) return "{}";
-        if (string.IsNullOrWhiteSpace(actualPassword)) return rawJson;
-
-        try
+        return JsonSerializer.Serialize(new
         {
-            // Replace password value safely in raw json representation
-            return Regex.Replace(
-                rawJson,
-                "\"password\"\\s*:\\s*\"[^\"]*\"",
-                "\"password\":\"[REDACTED]\"",
-                RegexOptions.IgnoreCase);
-        }
-        catch
-        {
-            return "{\"redacted\":true}";
-        }
+            username = "[REDACTED]",
+            password = "[REDACTED]",
+            csvinvoiceids = dto?.CsvInvoiceIds ?? string.Empty
+        });
     }
 
     /// <summary>
@@ -87,6 +90,15 @@ public class PayProCallbackController : ControllerBase
         var responseItems = new List<PayProCallbackResponseItem>();
         bool isSuccess = false;
 
+        // 0. Fail closed if server callback credentials are not configured
+        if (string.IsNullOrWhiteSpace(_options.Username) || string.IsNullOrWhiteSpace(_options.Password))
+        {
+            _logger.LogError("PayPro callback rejected: server PayPro:Username or PayPro:Password is not configured.");
+            responseItems.Add(new PayProCallbackResponseItem("02", "", "User not authorized / service failure"));
+            await LogCallbackAsync("{\"error\":\"server_credentials_unconfigured\"}", responseItems, false, receivedAt, ct);
+            return Ok(responseItems);
+        }
+
         // 1. Basic payload validation
         if (dto == null || string.IsNullOrWhiteSpace(dto.Username) || string.IsNullOrWhiteSpace(dto.Password))
         {
@@ -104,8 +116,7 @@ public class PayProCallbackController : ControllerBase
         {
             _logger.LogWarning("PayPro callback unauthorized: username or password mismatch.");
             responseItems.Add(new PayProCallbackResponseItem("02", "", "User not authorized / service failure"));
-            var sanitizedBody = RedactPasswordInJson(JsonSerializer.Serialize(dto), dto.Password);
-            await LogCallbackAsync(sanitizedBody, responseItems, false, receivedAt, ct);
+            await LogCallbackAsync(SerializeRedactedCallback(dto), responseItems, false, receivedAt, ct);
             return Ok(responseItems);
         }
 
@@ -114,8 +125,7 @@ public class PayProCallbackController : ControllerBase
         {
             _logger.LogWarning("PayPro callback: empty csvinvoiceids.");
             responseItems.Add(new PayProCallbackResponseItem("01", "", "Invalid Data: csvinvoiceids is required"));
-            var sanitizedBody = RedactPasswordInJson(JsonSerializer.Serialize(dto), dto.Password);
-            await LogCallbackAsync(sanitizedBody, responseItems, false, receivedAt, ct);
+            await LogCallbackAsync(SerializeRedactedCallback(dto), responseItems, false, receivedAt, ct);
             return Ok(responseItems);
         }
 
@@ -127,19 +137,24 @@ public class PayProCallbackController : ControllerBase
         if (invoiceIds.Count == 0)
         {
             responseItems.Add(new PayProCallbackResponseItem("01", "", "Invalid Data: no valid invoice IDs parsed"));
-            var sanitizedBody = RedactPasswordInJson(JsonSerializer.Serialize(dto), dto.Password);
-            await LogCallbackAsync(sanitizedBody, responseItems, false, receivedAt, ct);
+            await LogCallbackAsync(SerializeRedactedCallback(dto), responseItems, false, receivedAt, ct);
             return Ok(responseItems);
         }
 
-        // 4. Process each invoice ID idempotently
+        // 4. Batch-lookup existing orders once to avoid N+1 database queries
+        var matchedOrders = await _dbContext.Orders
+            .AsNoTracking()
+            .Where(o => invoiceIds.Contains(o.OrderNumber))
+            .Select(o => new { o.OrderNumber, o.Status, o.Amount })
+            .ToDictionaryAsync(o => o.OrderNumber, StringComparer.OrdinalIgnoreCase, ct);
+
+        // 5. Process each invoice ID idempotently
         isSuccess = true;
         foreach (var invoiceId in invoiceIds)
         {
             try
             {
-                var existingOrder = await _orderService.GetOrderByNumberAsync(invoiceId, ct);
-                if (existingOrder == null)
+                if (!matchedOrders.TryGetValue(invoiceId, out var existingOrder))
                 {
                     _logger.LogWarning("PayPro callback: Invoice {InvoiceId} not found in database.", invoiceId);
                     responseItems.Add(new PayProCallbackResponseItem("03", invoiceId, "No records found for that invoice"));
@@ -181,10 +196,8 @@ public class PayProCallbackController : ControllerBase
             }
         }
 
-        // 5. Redact password and log callback to PayProCallbackLogs table
-        var rawPayloadString = JsonSerializer.Serialize(dto);
-        var safePayloadString = RedactPasswordInJson(rawPayloadString, dto.Password);
-        await LogCallbackAsync(safePayloadString, responseItems, isSuccess, receivedAt, ct);
+        // 6. Log callback with redacted credentials to PayProCallbackLogs table
+        await LogCallbackAsync(SerializeRedactedCallback(dto), responseItems, isSuccess, receivedAt, ct);
 
         // Always return 200 OK with the array of status items as expected by PayPro
         return Ok(responseItems);

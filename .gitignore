@@ -43,7 +43,18 @@ pnpm-debug.log*
 .env.local
 .env.*.local
 *.env.*
+appsettings.local.json
 appsettings.*.local.json
+secrets*.yml
+secrets*.yaml
+*.live.yml
+*.live.yaml
+*.local.yml
+*.local.yaml
+credentials*.yml
+credentials*.yaml
+!secrets.example.yml
+!secrets.example.yaml
 
 # --- IDE & Editors ---
 .vscode/

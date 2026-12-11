@@ -68,7 +68,8 @@ public class PayProAdminController : ControllerBase
         }
 
         var statusResult = await _orderService.GetOrderStatusAsync(orderNumber, HttpContext.RequestAborted);
-        return Ok(statusResult);
+        // Strip raw gateway JSON before returning from public endpoint
+        return Ok(statusResult with { RawResponseJson = null });
     }
 
     /// <summary>

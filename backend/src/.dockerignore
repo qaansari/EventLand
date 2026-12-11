@@ -1,0 +1,19 @@
+# Exclude build artifacts and live credential files from Docker build context
+**/bin/
+**/obj/
+**/out/
+**/publish/
+secrets*.yml
+secrets*.yaml
+*.live.yml
+*.live.yaml
+*.local.yml
+*.local.yaml
+credentials*.yml
+credentials*.yaml
+appsettings.local.json
+appsettings.*.local.json
+.env
+.env.*
+*.user
+*.suo

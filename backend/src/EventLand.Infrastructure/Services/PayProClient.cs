@@ -2,9 +2,13 @@ namespace EventLand.Infrastructure.Services;
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,116 +16,252 @@ using EventLand.Application.Common.Models;
 using EventLand.Application.Dtos;
 using EventLand.Application.Interfaces;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 /// <summary>
-/// Production-ready PayPro API V2 client adhering to the official Postman collection contract.
-/// Communicates with Demo (http://demoapi.paypro.com.pk/) or Live endpoints.
+/// Production-ready PayPro API V2 client adhering to the official PayPro V2 contract.
+/// Thread-safe token caching (with stampede protection &amp; 401 refresh retry),
+/// connection-pooled HttpClient compatibility, and zero secret/PII logging.
 /// </summary>
-public class PayProClient : IPayProClient
+public class PayProClient : IPayProClient, IDisposable
 {
-    private const string TokenCacheKey = "PayPro_V2_Auth_Token";
     private static readonly JsonSerializerOptions ExactCaseJsonOptions = new()
     {
-        PropertyNamingPolicy = null
+        PropertyNamingPolicy = null,
+        PropertyNameCaseInsensitive = true
     };
+
     private readonly HttpClient _httpClient;
-    private readonly PayProOptions _options;
+    private readonly IOptionsMonitor<PayProOptions> _optionsMonitor;
     private readonly IMemoryCache _memoryCache;
     private readonly ILogger<PayProClient> _logger;
+    private readonly SemaphoreSlim _authSemaphore = new(1, 1);
+    private readonly IDisposable? _optionsChangeListener;
+    private bool _disposed;
+
+    [ActivatorUtilitiesConstructor]
+    public PayProClient(
+        HttpClient httpClient,
+        IOptionsMonitor<PayProOptions> optionsMonitor,
+        IMemoryCache memoryCache,
+        ILogger<PayProClient> logger)
+    {
+        _httpClient = httpClient;
+        _optionsMonitor = optionsMonitor;
+        _memoryCache = memoryCache;
+        _logger = logger;
+
+        if (_httpClient.Timeout == TimeSpan.FromSeconds(100))
+        {
+            _httpClient.Timeout = TimeSpan.FromSeconds(15);
+        }
+
+        _optionsChangeListener = _optionsMonitor.OnChange((_, _) => InvalidateToken());
+    }
 
     public PayProClient(
         HttpClient httpClient,
         IOptions<PayProOptions> options,
         IMemoryCache memoryCache,
         ILogger<PayProClient> logger)
+        : this(httpClient, new StaticPayProOptionsMonitor(options.Value), memoryCache, logger)
     {
-        _httpClient = httpClient;
-        _options = options.Value;
-        _memoryCache = memoryCache;
-        _logger = logger;
+    }
 
-        _httpClient.Timeout = TimeSpan.FromSeconds(15);
+    private PayProOptions CurrentOptions => _optionsMonitor.CurrentValue;
+
+    private string TokenCacheKey
+    {
+        get
+        {
+            var opts = CurrentOptions;
+            var identity = $"{opts.GetNormalizedBaseUrl()}|{opts.ClientId}";
+            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..16];
+            return $"PayPro_V2_Auth_Token_{hash}";
+        }
+    }
+
+    private void InvalidateToken()
+    {
+        _memoryCache.Remove(TokenCacheKey);
+        _logger.LogInformation("PayPro V2 auth token cache invalidated.");
     }
 
     /// <inheritdoc />
-    public async Task<string?> GetAuthTokenAsync(CancellationToken cancellationToken = default)
+    public Task<string?> GetAuthTokenAsync(CancellationToken cancellationToken = default) =>
+        GetAuthTokenAsync(forceRefresh: false, cancellationToken);
+
+    private async Task<string?> GetAuthTokenAsync(bool forceRefresh, CancellationToken cancellationToken)
     {
-        if (_memoryCache.TryGetValue(TokenCacheKey, out string? cachedToken) && !string.IsNullOrWhiteSpace(cachedToken))
+        var cacheKey = TokenCacheKey;
+        if (!forceRefresh && _memoryCache.TryGetValue(cacheKey, out string? cachedToken) && !string.IsNullOrWhiteSpace(cachedToken))
         {
             return cachedToken;
         }
 
-        var (isValid, missingKeys) = _options.Validate();
-        if (!isValid)
-        {
-            _logger.LogWarning("PayPro V2 authentication skipped: configuration is incomplete [{MissingKeys}].", string.Join(", ", missingKeys));
-            return null;
-        }
-
-        var baseUrl = _options.BaseUrl.TrimEnd('/');
-        var authUrl = $"{baseUrl}/v2/ppro/auth";
-
-        var payload = new
-        {
-            clientid = _options.ClientId,
-            clientsecret = _options.ClientSecret
-        };
-
+        await _authSemaphore.WaitAsync(cancellationToken);
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, authUrl)
+            if (!forceRefresh && _memoryCache.TryGetValue(cacheKey, out cachedToken) && !string.IsNullOrWhiteSpace(cachedToken))
             {
-                Content = JsonContent.Create(payload, options: ExactCaseJsonOptions)
+                return cachedToken;
+            }
+
+            var opts = CurrentOptions;
+            var (isValid, missingKeys) = opts.Validate();
+            if (!isValid)
+            {
+                _logger.LogWarning("PayPro V2 authentication skipped: configuration is incomplete [{MissingKeys}].", string.Join(", ", missingKeys));
+                return null;
+            }
+
+            var baseUrl = opts.GetNormalizedBaseUrl();
+            var authUrl = $"{baseUrl}/v2/ppro/auth";
+
+            var payload = new
+            {
+                clientid = opts.ClientId,
+                clientsecret = opts.ClientSecret
             };
 
-            var response = await _httpClient.SendAsync(request, cancellationToken);
-            string? token = null;
-
-            // 1. Check response headers ("token" or "Token")
-            if (response.Headers.TryGetValues("token", out var tokenVals))
+            try
             {
-                token = tokenVals.FirstOrDefault();
-            }
-            else if (response.Headers.TryGetValues("Token", out var capTokenVals))
-            {
-                token = capTokenVals.FirstOrDefault();
-            }
-
-            // 2. Check JSON response body if token wasn't in header
-            if (string.IsNullOrWhiteSpace(token) && response.IsSuccessStatusCode)
-            {
-                try
+                using var request = new HttpRequestMessage(HttpMethod.Post, authUrl)
                 {
-                    var doc = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: cancellationToken);
-                    if (doc.TryGetProperty("token", out var tProp) || doc.TryGetProperty("Token", out tProp))
+                    Content = JsonContent.Create(payload, options: ExactCaseJsonOptions)
+                };
+
+                using var response = await _httpClient.SendAsync(request, cancellationToken);
+                string? token = null;
+                int expiryMinutes = 1440; // PayPro default 24h token TTL
+
+                // 1. Check response headers ("Token" / "token" and "TokenExpiry")
+                if (response.Headers.TryGetValues("Token", out var tokenVals) ||
+                    response.Headers.TryGetValues("token", out tokenVals))
+                {
+                    token = tokenVals.FirstOrDefault();
+                }
+
+                if (response.Headers.TryGetValues("TokenExpiry", out var expiryVals) ||
+                    response.Headers.TryGetValues("tokenexpiry", out expiryVals))
+                {
+                    var rawExp = expiryVals.FirstOrDefault();
+                    if (int.TryParse(rawExp, out var parsedExp) && parsedExp > 0)
                     {
-                        token = tProp.GetString();
+                        expiryMinutes = parsedExp;
                     }
                 }
-                catch (Exception ex)
+
+                // 2. Check JSON response body if token wasn't in header
+                if (string.IsNullOrWhiteSpace(token) && response.IsSuccessStatusCode)
                 {
-                    _logger.LogDebug(ex, "Could not parse PayPro auth body as JSON.");
+                    try
+                    {
+                        var doc = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: cancellationToken);
+                        if (doc.ValueKind == JsonValueKind.Object)
+                        {
+                            if (doc.TryGetProperty("Token", out var tProp) || doc.TryGetProperty("token", out tProp))
+                            {
+                                token = tProp.GetString();
+                            }
+                            if ((doc.TryGetProperty("TokenExpiry", out var expProp) || doc.TryGetProperty("tokenexpiry", out expProp)) &&
+                                expProp.TryGetInt32(out var bodyExp) && bodyExp > 0)
+                            {
+                                expiryMinutes = bodyExp;
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogDebug(ex, "Could not parse PayPro auth body as JSON.");
+                    }
                 }
-            }
 
-            if (!string.IsNullOrWhiteSpace(token))
+                if (!string.IsNullOrWhiteSpace(token))
+                {
+                    // Refresh proactively at 90% of token TTL (or 55 min minimum for short-lived tokens)
+                    var cacheMinutes = expiryMinutes <= 60
+                        ? Math.Max(5, (int)(expiryMinutes * 0.90))
+                        : Math.Min((int)(expiryMinutes * 0.90), expiryMinutes - 15);
+                    _memoryCache.Set(cacheKey, token, TimeSpan.FromMinutes(Math.Max(5, cacheMinutes)));
+                    _logger.LogInformation("Successfully acquired PayPro V2 session token (Cached for {Minutes} minutes).", Math.Max(5, cacheMinutes));
+                    return token;
+                }
+
+                _logger.LogWarning("PayPro V2 auth endpoint returned HTTP {StatusCode} without a token.", (int)response.StatusCode);
+                return null;
+            }
+            catch (Exception ex)
             {
-                // Cache valid token for 55 minutes
-                _memoryCache.Set(TokenCacheKey, token, TimeSpan.FromMinutes(55));
-                _logger.LogInformation("Successfully acquired PayPro V2 session token (Cached for 55 minutes).");
-                return token;
+                _logger.LogError(ex, "Exception occurred while calling PayPro V2 auth endpoint.");
+                return null;
+            }
+        }
+        finally
+        {
+            _authSemaphore.Release();
+        }
+    }
+
+    private async Task<HttpResponseMessage?> SendWithAuthRetryAsync(
+        Func<string?, HttpRequestMessage> requestFactory,
+        CancellationToken cancellationToken)
+    {
+        var token = await GetAuthTokenAsync(forceRefresh: false, cancellationToken);
+        if (string.IsNullOrWhiteSpace(token) && !CurrentOptions.IsDemo)
+        {
+            return null;
+        }
+
+        using var request = requestFactory(token);
+        var response = await _httpClient.SendAsync(request, cancellationToken);
+
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            response.Dispose();
+            _logger.LogWarning("PayPro V2 returned HTTP 401. Invalidating cached token and retrying once.");
+            InvalidateToken();
+
+            var freshToken = await GetAuthTokenAsync(forceRefresh: true, cancellationToken);
+            if (string.IsNullOrWhiteSpace(freshToken))
+            {
+                return null;
             }
 
-            _logger.LogWarning("PayPro V2 auth endpoint returned HTTP {StatusCode} without a token.", (int)response.StatusCode);
-            return null;
+            using var retryRequest = requestFactory(freshToken);
+            return await _httpClient.SendAsync(retryRequest, cancellationToken);
         }
-        catch (Exception ex)
+
+        return response;
+    }
+
+    private static string CleanPakistaniPhone(string? phone)
+    {
+        if (string.IsNullOrWhiteSpace(phone)) return string.Empty;
+
+        Span<char> buffer = stackalloc char[16];
+        int count = 0;
+        foreach (char c in phone)
         {
-            _logger.LogError(ex, "Exception occurred while calling PayPro V2 auth endpoint: {Message}", ex.Message);
-            return null;
+            if (char.IsDigit(c))
+            {
+                if (count >= buffer.Length) break;
+                buffer[count++] = c;
+            }
         }
+
+        var digits = buffer[..count];
+        if (digits.Length == 12 && digits.StartsWith("923"))
+            return string.Concat("0", digits[2..]);
+        if (digits.Length == 11 && digits.StartsWith("03"))
+            return new string(digits);
+        if (digits.Length == 10 && digits[0] == '3')
+            return string.Concat("0", digits);
+        if (digits.Length == 11)
+            return new string(digits);
+        return string.Empty;
     }
 
     /// <inheritdoc />
@@ -135,73 +275,68 @@ public class PayProClient : IPayProClient
         string? returnUrl = null,
         CancellationToken cancellationToken = default)
     {
-        var token = await GetAuthTokenAsync(cancellationToken);
-        var baseUrl = _options.BaseUrl.TrimEnd('/');
+        var opts = CurrentOptions;
+        var baseUrl = opts.GetNormalizedBaseUrl();
         var orderUrl = $"{baseUrl}/v2/ppro/co";
 
-        var issueDateStr = DateTime.UtcNow.ToString("dd/MM/yyyy");
-        var dueDateStr = (dueDate?.UtcDateTime ?? DateTime.UtcNow.AddMinutes(30)).ToString("dd/MM/yyyy");
-
-        // Format phone to 03XXXXXXXXX if Pakistani format or pass empty if non-standard
-        var rawPhone = customerPhone ?? "";
-        var digits = new string(rawPhone.Where(char.IsDigit).ToArray());
-        string cleanPhone = "";
-        if (digits.StartsWith("923") && digits.Length == 12)
-        {
-            cleanPhone = "0" + digits.Substring(2);
-        }
-        else if (digits.StartsWith("03") && digits.Length == 11)
-        {
-            cleanPhone = digits;
-        }
-        else if (digits.StartsWith("3") && digits.Length == 10)
-        {
-            cleanPhone = "0" + digits;
-        }
-        else if (digits.Length == 11)
-        {
-            cleanPhone = digits;
-        }
+        var issueDateStr = DateTime.UtcNow.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
+        var dueDateStr = (dueDate?.UtcDateTime ?? DateTime.UtcNow.AddMinutes(30)).ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
 
         // Exact V2 Request Structure: Array of 2 JSON objects
         var payload = new object[]
         {
-            new { MerchantId = _options.Username },
+            new { MerchantId = opts.Username },
             new
             {
                 OrderNumber = orderNumber,
-                OrderAmount = amount.ToString("0.00"),
+                OrderAmount = amount.ToString("0.00", CultureInfo.InvariantCulture),
                 OrderDueDate = dueDateStr,
                 OrderType = "Service",
                 IssueDate = issueDateStr,
                 OrderExpireAfterSeconds = "0",
                 CustomerName = string.IsNullOrWhiteSpace(customerName) ? "Customer" : customerName.Trim(),
-                CustomerMobile = cleanPhone,
+                CustomerMobile = CleanPakistaniPhone(customerPhone),
                 CustomerEmail = customerEmail ?? "",
                 CustomerAddress = "",
-                Ecommerce_return_url = !string.IsNullOrWhiteSpace(returnUrl) ? returnUrl : (_options.ReturnUrl ?? "")
+                Ecommerce_return_url = !string.IsNullOrWhiteSpace(returnUrl) ? returnUrl : (opts.ReturnUrl ?? "")
             }
         };
 
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, orderUrl)
+            using var response = await SendWithAuthRetryAsync(token =>
             {
-                Content = JsonContent.Create(payload, options: ExactCaseJsonOptions)
-            };
+                var req = new HttpRequestMessage(HttpMethod.Post, orderUrl)
+                {
+                    Content = JsonContent.Create(payload, options: ExactCaseJsonOptions)
+                };
+                if (!string.IsNullOrWhiteSpace(token))
+                {
+                    req.Headers.Add("Token", token);
+                }
+                return req;
+            }, cancellationToken);
 
-            if (!string.IsNullOrWhiteSpace(token))
+            if (response is null)
             {
-                request.Headers.Add("token", token);
+                return new PayProCreateOrderResult(
+                    IsSuccess: false,
+                    Status: "AUTH_FAILED",
+                    OrderNumber: orderNumber,
+                    PayProId: null,
+                    ConnectPayId: null,
+                    Click2PayUrl: null,
+                    BillUrl: null,
+                    OrderAmount: amount,
+                    Description: "PayPro gateway authentication failed."
+                );
             }
 
-            var response = await _httpClient.SendAsync(request, cancellationToken);
             var contentString = await response.Content.ReadAsStringAsync(cancellationToken);
-            _logger.LogInformation("PayPro V2 create order HTTP {StatusCode} for {OrderNumber}: {Response}", (int)response.StatusCode, orderNumber, contentString);
 
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogWarning("PayPro V2 create order HTTP {StatusCode}: {Response}", (int)response.StatusCode, contentString);
+                _logger.LogWarning("PayPro V2 create order failed with HTTP {StatusCode} for {OrderNumber}.", (int)response.StatusCode, orderNumber);
                 return new PayProCreateOrderResult(
                     IsSuccess: false,
                     Status: "HTTP_ERROR",
@@ -221,6 +356,9 @@ public class PayProClient : IPayProClient
             {
                 var first = doc.RootElement[0];
                 var status = first.TryGetProperty("Status", out var sProp) ? sProp.GetString() ?? "" : "";
+
+                _logger.LogInformation("PayPro V2 create order HTTP {StatusCode} Status={PayProStatus} for {OrderNumber}.",
+                    (int)response.StatusCode, status, orderNumber);
 
                 if (status == "00" && doc.RootElement.GetArrayLength() > 1)
                 {
@@ -275,7 +413,7 @@ public class PayProClient : IPayProClient
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to call PayPro V2 create order: {Message}", ex.Message);
+            _logger.LogError(ex, "Failed to call PayPro V2 create order for {OrderNumber}.", orderNumber);
             return new PayProCreateOrderResult(
                 IsSuccess: false,
                 Status: "EXCEPTION",
@@ -285,7 +423,7 @@ public class PayProClient : IPayProClient
                 Click2PayUrl: null,
                 BillUrl: null,
                 OrderAmount: amount,
-                Description: ex.Message
+                Description: "Unable to communicate with PayPro payment gateway."
             );
         }
     }
@@ -296,69 +434,45 @@ public class PayProClient : IPayProClient
         string? payProId = null,
         CancellationToken cancellationToken = default)
     {
-        var token = await GetAuthTokenAsync(cancellationToken);
-        var baseUrl = _options.BaseUrl.TrimEnd('/');
+        var opts = CurrentOptions;
+        var baseUrl = opts.GetNormalizedBaseUrl();
 
         // 1. First attempt: Query by Order_Id using POST /v2/ppro/ggosboi
-        try
+        if (!string.IsNullOrWhiteSpace(orderNumber))
         {
-            var ggosboiUrl = $"{baseUrl}/v2/ppro/ggosboi";
-            var payload = new
+            try
             {
-                userName = _options.Username,
-                Order_Id = orderNumber
-            };
-
-            using var request = new HttpRequestMessage(HttpMethod.Post, ggosboiUrl)
-            {
-                Content = JsonContent.Create(payload, options: ExactCaseJsonOptions)
-            };
-
-            if (!string.IsNullOrWhiteSpace(token))
-            {
-                request.Headers.Add("token", token);
-            }
-
-            var response = await _httpClient.SendAsync(request, cancellationToken);
-            if (response.IsSuccessStatusCode)
-            {
-                var contentString = await response.Content.ReadAsStringAsync(cancellationToken);
-                using var doc = JsonDocument.Parse(contentString);
-
-                if (doc.RootElement.ValueKind == JsonValueKind.Array && doc.RootElement.GetArrayLength() > 0)
+                var ggosboiUrl = $"{baseUrl}/v2/ppro/ggosboi";
+                var payload = new
                 {
-                    var first = doc.RootElement[0];
-                    var status = first.TryGetProperty("Status", out var sProp) ? sProp.GetString() ?? "" : "";
+                    userName = opts.Username,
+                    Order_Id = orderNumber
+                };
 
-                    if (status == "00" && doc.RootElement.GetArrayLength() > 1)
+                using var response = await SendWithAuthRetryAsync(token =>
+                {
+                    var req = new HttpRequestMessage(HttpMethod.Post, ggosboiUrl)
                     {
-                        var second = doc.RootElement[1];
-                        var orderStatus = second.TryGetProperty("OrderStatus", out var os) ? os.GetString() ?? "" : "";
-                        var amtPaid = second.TryGetProperty("OrderAmountPaid", out var ap) && ap.TryGetDecimal(out var pVal) ? pVal : 0m;
-                        var amtPayable = second.TryGetProperty("AmountPayable", out var ay) && ay.TryGetDecimal(out var pyVal) ? pyVal : 0m;
-                        var datePaidStr = second.TryGetProperty("DatePaid", out var dp) ? dp.GetString() : null;
-                        DateTimeOffset? datePaid = DateTimeOffset.TryParse(datePaidStr, out var parsedDate) ? parsedDate : null;
+                        Content = JsonContent.Create(payload, options: ExactCaseJsonOptions)
+                    };
+                    if (!string.IsNullOrWhiteSpace(token)) req.Headers.Add("Token", token);
+                    return req;
+                }, cancellationToken);
 
-                        return new PayProOrderStatusResult(
-                            IsSuccess: true,
-                            Status: orderStatus.ToUpperInvariant(),
-                            AmountPaid: amtPaid,
-                            AmountPayable: amtPayable,
-                            OrderNumber: orderNumber,
-                            PayProId: payProId,
-                            DatePaid: datePaid,
-                            Description: "Status retrieved via ggosboi"
-                        );
-                    }
+                if (response is { IsSuccessStatusCode: true })
+                {
+                    var contentString = await response.Content.ReadAsStringAsync(cancellationToken);
+                    var parsed = ParseOrderStatusResponse(contentString, orderNumber, payProId, "Status retrieved via ggosboi");
+                    if (parsed != null) return parsed;
                 }
             }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning("PayPro ggosboi status query failed: {Message}. Attempting ggos fallback.", ex.Message);
+            catch (Exception ex)
+            {
+                _logger.LogWarning("PayPro ggosboi status query failed for {OrderNumber}: {Message}. Attempting ggos fallback.", orderNumber, ex.Message);
+            }
         }
 
-        // 2. Fallback: Query by cpayId using GET/POST /v2/ppro/ggos if payProId is present
+        // 2. Fallback: Query by cpayId using POST /v2/ppro/ggos if payProId is present
         if (!string.IsNullOrWhiteSpace(payProId))
         {
             try
@@ -366,57 +480,30 @@ public class PayProClient : IPayProClient
                 var ggosUrl = $"{baseUrl}/v2/ppro/ggos";
                 var ggosPayload = new
                 {
-                    userName = _options.Username,
+                    userName = opts.Username,
                     cpayId = payProId
                 };
 
-                using var request = new HttpRequestMessage(HttpMethod.Post, ggosUrl)
+                using var response = await SendWithAuthRetryAsync(token =>
                 {
-                    Content = JsonContent.Create(ggosPayload, options: ExactCaseJsonOptions)
-                };
+                    var req = new HttpRequestMessage(HttpMethod.Post, ggosUrl)
+                    {
+                        Content = JsonContent.Create(ggosPayload, options: ExactCaseJsonOptions)
+                    };
+                    if (!string.IsNullOrWhiteSpace(token)) req.Headers.Add("Token", token);
+                    return req;
+                }, cancellationToken);
 
-                if (!string.IsNullOrWhiteSpace(token))
-                {
-                    request.Headers.Add("token", token);
-                }
-
-                var response = await _httpClient.SendAsync(request, cancellationToken);
-                if (response.IsSuccessStatusCode)
+                if (response is { IsSuccessStatusCode: true })
                 {
                     var contentString = await response.Content.ReadAsStringAsync(cancellationToken);
-                    using var doc = JsonDocument.Parse(contentString);
-
-                    if (doc.RootElement.ValueKind == JsonValueKind.Array && doc.RootElement.GetArrayLength() > 0)
-                    {
-                        var first = doc.RootElement[0];
-                        var status = first.TryGetProperty("Status", out var sProp) ? sProp.GetString() ?? "" : "";
-
-                        if (status == "00" && doc.RootElement.GetArrayLength() > 1)
-                        {
-                            var second = doc.RootElement[1];
-                            var orderStatus = second.TryGetProperty("OrderStatus", out var os) ? os.GetString() ?? "" : "";
-                            var amtPaid = second.TryGetProperty("OrderAmountPaid", out var ap) && ap.TryGetDecimal(out var pVal) ? pVal : 0m;
-                            var amtPayable = second.TryGetProperty("AmountPayable", out var ay) && ay.TryGetDecimal(out var pyVal) ? pyVal : 0m;
-                            var datePaidStr = second.TryGetProperty("DatePaid", out var dp) ? dp.GetString() : null;
-                            DateTimeOffset? datePaid = DateTimeOffset.TryParse(datePaidStr, out var parsedDate) ? parsedDate : null;
-
-                            return new PayProOrderStatusResult(
-                                IsSuccess: true,
-                                Status: orderStatus.ToUpperInvariant(),
-                                AmountPaid: amtPaid,
-                                AmountPayable: amtPayable,
-                                OrderNumber: orderNumber,
-                                PayProId: payProId,
-                                DatePaid: datePaid,
-                                Description: "Status retrieved via ggos"
-                            );
-                        }
-                    }
+                    var parsed = ParseOrderStatusResponse(contentString, orderNumber, payProId, "Status retrieved via ggos");
+                    if (parsed != null) return parsed;
                 }
             }
             catch (Exception ex)
             {
-                _logger.LogWarning("PayPro ggos status query failed: {Message}", ex.Message);
+                _logger.LogWarning("PayPro ggos status query failed for {OrderNumber}: {Message}", orderNumber, ex.Message);
             }
         }
 
@@ -430,5 +517,51 @@ public class PayProClient : IPayProClient
             DatePaid: null,
             Description: "Unable to determine order status from PayPro V2"
         );
+    }
+
+    private static PayProOrderStatusResult? ParseOrderStatusResponse(
+        string contentString,
+        string orderNumber,
+        string? payProId,
+        string description)
+    {
+        using var doc = JsonDocument.Parse(contentString);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array || doc.RootElement.GetArrayLength() <= 1)
+            return null;
+
+        var first = doc.RootElement[0];
+        var status = first.TryGetProperty("Status", out var sProp) ? sProp.GetString() ?? "" : "";
+        if (status != "00") return null;
+
+        var second = doc.RootElement[1];
+        var orderStatus = second.TryGetProperty("OrderStatus", out var os) ? os.GetString() ?? "" : "";
+        var amtPaid = second.TryGetProperty("OrderAmountPaid", out var ap) && ap.TryGetDecimal(out var pVal) ? pVal : 0m;
+        var amtPayable = second.TryGetProperty("AmountPayable", out var ay) && ay.TryGetDecimal(out var pyVal) ? pyVal : 0m;
+        var datePaidStr = second.TryGetProperty("DatePaid", out var dp) ? dp.GetString() : null;
+        DateTimeOffset? datePaid = DateTimeOffset.TryParse(datePaidStr, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsedDate)
+            ? parsedDate
+            : null;
+
+        return new PayProOrderStatusResult(
+            IsSuccess: true,
+            Status: orderStatus.ToUpperInvariant(),
+            AmountPaid: amtPaid,
+            AmountPayable: amtPayable,
+            OrderNumber: orderNumber,
+            PayProId: payProId,
+            DatePaid: datePaid,
+            Description: description
+        );
+    }
+
+    public void Dispose()
+    {
+        if (!_disposed)
+        {
+            _optionsChangeListener?.Dispose();
+            _authSemaphore.Dispose();
+            _disposed = true;
+        }
+        GC.SuppressFinalize(this);
     }
 }

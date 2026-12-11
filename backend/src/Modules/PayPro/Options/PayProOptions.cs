@@ -20,6 +20,26 @@ public class PayProOptions
     public string BaseUrl { get; set; } = "https://demoapi.paypro.com.pk";
 
     /// <summary>
+    /// Compatibility alias for BaseUrl so PayPro:ApiUrl binds seamlessly.
+    /// </summary>
+    public string ApiUrl
+    {
+        get => BaseUrl;
+        set => BaseUrl = value;
+    }
+
+    /// <summary>
+    /// Normalized BaseUrl without whitespace or trailing slash.
+    /// </summary>
+    public string GetNormalizedBaseUrl() => (BaseUrl ?? string.Empty).Trim().TrimEnd('/');
+
+    public bool IsProduction =>
+        string.Equals(Environment, "Production", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(Environment, "Live", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsDemo => !IsProduction;
+
+    /// <summary>
     /// Merchant Client ID issued by PayPro.
     /// </summary>
     public string ClientId { get; set; } = string.Empty;
@@ -76,12 +96,25 @@ public class PayProOptions
     }
 
     /// <summary>
-    /// Returns a string representation with secrets masked for safe logging.
+    /// Returns a string representation with all credentials masked for safe logging.
     /// </summary>
     public override string ToString()
     {
+        var maskedClient = string.IsNullOrEmpty(ClientId) ? "[EMPTY]" : "[REDACTED]";
+        var maskedUser = string.IsNullOrEmpty(Username) ? "[EMPTY]" : "[REDACTED]";
         var maskedSecret = string.IsNullOrEmpty(ClientSecret) ? "[EMPTY]" : "[REDACTED]";
         var maskedPassword = string.IsNullOrEmpty(Password) ? "[EMPTY]" : "[REDACTED]";
-        return $"[PayProOptions: Environment={Environment}, BaseUrl={BaseUrl}, ClientId={ClientId}, Username={Username}, ClientSecret={maskedSecret}, Password={maskedPassword}]";
+        return $"[PayProOptions: Environment={Environment}, BaseUrl={GetNormalizedBaseUrl()}, ClientId={maskedClient}, Username={maskedUser}, ClientSecret={maskedSecret}, Password={maskedPassword}]";
     }
+}
+
+/// <summary>
+/// Wraps a static IOptions instance as an IOptionsMonitor for unit test construction.
+/// </summary>
+public sealed class StaticPayProOptionsMonitor : Microsoft.Extensions.Options.IOptionsMonitor<PayProOptions>
+{
+    public StaticPayProOptionsMonitor(PayProOptions currentValue) => CurrentValue = currentValue;
+    public PayProOptions CurrentValue { get; }
+    public PayProOptions Get(string? name) => CurrentValue;
+    public IDisposable? OnChange(Action<PayProOptions, string?> listener) => null;
 }

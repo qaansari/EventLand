@@ -427,6 +427,10 @@ export const tagsApi = {
 // --- Payments & Refunds API (PayPro Gateway Integration) ---
 export const paymentsApi = {
   getMethods: async (subtotal = 0) => request(`/payments/methods?subtotal=${subtotal}`),
+  calculateQuote: async (subtotal, paymentMethod = 'easypaisa_jazzcash') => request('/payments/quote', {
+    method: 'POST',
+    body: JSON.stringify({ subtotal, paymentMethod })
+  }),
   createPayment: async (bookingRef, paymentMethod = 'paypro', returnUrl = window.location.href) => request('/payments/create', {
     method: 'POST',
     body: JSON.stringify({ bookingRef, paymentMethod, returnUrl })

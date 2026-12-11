@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using EventLand.Modules.PayPro.Dtos;
 using EventLand.Modules.PayPro.Options;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -21,23 +22,37 @@ public interface IPayProAuthTokenProvider
 public class PayProAuthTokenProvider : IPayProAuthTokenProvider, IDisposable
 {
     private readonly HttpClient _httpClient;
-    private readonly PayProOptions _options;
+    private readonly IOptionsMonitor<PayProOptions> _optionsMonitor;
     private readonly IMemoryCache _cache;
     private readonly ILogger<PayProAuthTokenProvider> _logger;
     private readonly SemaphoreSlim _semaphore = new(1, 1);
+    private readonly IDisposable? _optionsChangeListener;
     private bool _disposed;
+
+    [ActivatorUtilitiesConstructor]
+    public PayProAuthTokenProvider(
+        HttpClient httpClient,
+        IOptionsMonitor<PayProOptions> optionsMonitor,
+        IMemoryCache cache,
+        ILogger<PayProAuthTokenProvider> logger)
+    {
+        _httpClient = httpClient;
+        _optionsMonitor = optionsMonitor;
+        _cache = cache;
+        _logger = logger;
+        _optionsChangeListener = _optionsMonitor.OnChange((_, _) => InvalidateToken());
+    }
 
     public PayProAuthTokenProvider(
         HttpClient httpClient,
         IOptions<PayProOptions> options,
         IMemoryCache cache,
         ILogger<PayProAuthTokenProvider> logger)
+        : this(httpClient, new StaticPayProOptionsMonitor(options.Value), cache, logger)
     {
-        _httpClient = httpClient;
-        _options = options.Value;
-        _cache = cache;
-        _logger = logger;
     }
+
+    private PayProOptions _options => _optionsMonitor.CurrentValue;
 
     private string CacheKey => $"PayPro_Token_{_options.ClientId}";
 
@@ -73,7 +88,7 @@ public class PayProAuthTokenProvider : IPayProAuthTokenProvider, IDisposable
                 );
             }
 
-            var baseUrl = _options.BaseUrl.TrimEnd('/');
+            var baseUrl = _options.GetNormalizedBaseUrl();
             var authUrl = $"{baseUrl}/v2/ppro/auth";
 
             var authPayload = new PayProAuthRequest(_options.ClientId, _options.ClientSecret);
@@ -83,7 +98,7 @@ public class PayProAuthTokenProvider : IPayProAuthTokenProvider, IDisposable
                 Content = JsonContent.Create(authPayload)
             };
 
-            var response = await _httpClient.SendAsync(request, cancellationToken);
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
             var contentString = await response.Content.ReadAsStringAsync(cancellationToken);
 
             string? token = null;
@@ -113,14 +128,17 @@ public class PayProAuthTokenProvider : IPayProAuthTokenProvider, IDisposable
                 try
                 {
                     using var doc = JsonDocument.Parse(contentString);
-                    if (doc.RootElement.TryGetProperty("Token", out var tProp) ||
-                        doc.RootElement.TryGetProperty("token", out tProp))
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object)
                     {
-                        token = tProp.GetString();
-                    }
-                    if (doc.RootElement.TryGetProperty("TokenExpiry", out var expProp) && expProp.TryGetInt32(out var exp))
-                    {
-                        expiryMinutes = exp;
+                        if (doc.RootElement.TryGetProperty("Token", out var tProp) ||
+                            doc.RootElement.TryGetProperty("token", out tProp))
+                        {
+                            token = tProp.GetString();
+                        }
+                        if (doc.RootElement.TryGetProperty("TokenExpiry", out var expProp) && expProp.TryGetInt32(out var exp))
+                        {
+                            expiryMinutes = exp;
+                        }
                     }
                 }
                 catch (JsonException)
@@ -137,12 +155,13 @@ public class PayProAuthTokenProvider : IPayProAuthTokenProvider, IDisposable
                     payProStatusCode: "02",
                     httpStatusCode: response.StatusCode,
                     endpoint: "/v2/ppro/auth",
-                    rawResponse: contentString
+                    rawResponse: null
                 );
             }
 
-            // Refresh at 90% of TTL (or TTL minus configured buffer minutes)
-            var ttlMinutes = Math.Max(5, (int)(expiryMinutes * 0.90));
+            // Refresh at 90% of TTL or TTL minus configured buffer minutes, whichever expires earlier
+            var bufferMinutes = Math.Max(1, _options.TokenRefreshBufferMinutes);
+            var ttlMinutes = Math.Max(5, Math.Min((int)(expiryMinutes * 0.90), expiryMinutes - bufferMinutes));
             var cacheDuration = TimeSpan.FromMinutes(ttlMinutes);
 
             _cache.Set(CacheKey, token, cacheDuration);
@@ -160,6 +179,7 @@ public class PayProAuthTokenProvider : IPayProAuthTokenProvider, IDisposable
     {
         if (!_disposed)
         {
+            _optionsChangeListener?.Dispose();
             _semaphore.Dispose();
             _disposed = true;
         }

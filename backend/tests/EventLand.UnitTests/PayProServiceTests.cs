@@ -16,6 +16,8 @@ using EventLand.Infrastructure.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -613,5 +615,247 @@ public class PayProServiceTests : IDisposable
         Assert.Equal("fa**********@example.com", receipt.MaskedEmail);
         Assert.Equal("Aalmi Urdu Conference", receipt.EventTitle);
         Assert.Equal("Arts Council Main Auditorium", receipt.VenueName);
+    }
+
+    [Fact]
+    public void PayProOptions_LiveValidation_EnforcesHttpsAndMasksCredentials()
+    {
+        var prodDemoUrl = new PayProOptions
+        {
+            Environment = "Production",
+            BaseUrl = "https://demoapi.paypro.com.pk",
+            Username = "LiveUser",
+            Password = "LivePassword!99",
+            ClientId = "LiveClientId123",
+            ClientSecret = "LiveClientSecret456"
+        };
+
+        var (isValidDemo, issuesDemo) = prodDemoUrl.ValidateForLive();
+        Assert.False(isValidDemo);
+        Assert.False(prodDemoUrl.IsDemo);
+        Assert.True(prodDemoUrl.IsProduction);
+        Assert.Contains(issuesDemo, i => i.Contains("demo host"));
+
+        var prodValid = new PayProOptions
+        {
+            Environment = "Production",
+            BaseUrl = "https://api.paypro.com.pk/",
+            Username = "LiveUser",
+            Password = "LivePassword!99",
+            ClientId = "LiveClientId123",
+            ClientSecret = "LiveClientSecret456"
+        };
+
+        var (isValidLive, issuesLive) = prodValid.ValidateForLive();
+        Assert.True(isValidLive);
+        Assert.Empty(issuesLive);
+        Assert.Equal("https://api.paypro.com.pk", prodValid.GetNormalizedBaseUrl());
+
+        var logSafe = prodValid.ToString();
+        Assert.DoesNotContain("LiveUser", logSafe);
+        Assert.DoesNotContain("LivePassword!99", logSafe);
+        Assert.DoesNotContain("LiveClientId123", logSafe);
+        Assert.DoesNotContain("LiveClientSecret456", logSafe);
+    }
+
+    [Fact]
+    public async Task PayProClient_On401Unauthorized_InvalidatesTokenAndRetriesOnce()
+    {
+        var options = Options.Create(new PayProOptions
+        {
+            Environment = "Production",
+            BaseUrl = "https://api.paypro.com.pk",
+            Username = "LiveMerchant",
+            Password = "LivePassword",
+            ClientId = "liveClient",
+            ClientSecret = "liveSecret"
+        });
+
+        int authCalls = 0;
+        int orderCalls = 0;
+
+        var fakeHandler = new FakeHttpMessageHandler(req =>
+        {
+            if (req.RequestUri!.AbsolutePath.Contains("/auth"))
+            {
+                authCalls++;
+                var authRes = new HttpResponseMessage(HttpStatusCode.OK);
+                authRes.Headers.Add("Token", $"token_{authCalls}");
+                authRes.Headers.Add("TokenExpiry", "1440");
+                return authRes;
+            }
+
+            orderCalls++;
+            if (orderCalls == 1)
+            {
+                return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(@"[{""Status"":""00""},{""Click2Pay"":""https://marketplace.paypro.com.pk/pyb/?bid=123"",""PayProId"":""998877""}]")
+            };
+        });
+
+        var client = new PayProClient(new HttpClient(fakeHandler), options, new MemoryCache(new MemoryCacheOptions()), NullLogger<PayProClient>.Instance);
+        var result = await client.CreateOrderAsync("EVL-LIVE-1", 1500m, "Ali", "ali@test.com", "03001234567", null);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(2, authCalls);
+        Assert.Equal(2, orderCalls);
+    }
+
+    [Fact]
+    public async Task PayProClient_ConcurrentTokenAcquisition_StampedeProtected()
+    {
+        var options = Options.Create(new PayProOptions
+        {
+            Environment = "Production",
+            BaseUrl = "https://api.paypro.com.pk",
+            Username = "LiveMerchant",
+            Password = "LivePassword",
+            ClientId = "stampedeClient",
+            ClientSecret = "stampedeSecret"
+        });
+
+        int authCalls = 0;
+        var fakeHandler = new FakeHttpMessageHandler(req =>
+        {
+            Interlocked.Increment(ref authCalls);
+            var authRes = new HttpResponseMessage(HttpStatusCode.OK);
+            authRes.Headers.Add("Token", "single_shared_token");
+            return authRes;
+        });
+
+        var client = new PayProClient(new HttpClient(fakeHandler), options, new MemoryCache(new MemoryCacheOptions()), NullLogger<PayProClient>.Instance);
+        var tokens = await Task.WhenAll(Enumerable.Range(0, 15).Select(_ => client.GetAuthTokenAsync()));
+
+        Assert.Equal(1, authCalls);
+        Assert.All(tokens, t => Assert.Equal("single_shared_token", t));
+    }
+
+    [Fact]
+    public async Task PayProHealthCheck_ValidatesLiveCredentialsWithoutExposingSecrets()
+    {
+        var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["PayPro:Environment"] = "Production",
+                ["PayPro:BaseUrl"] = "https://api.paypro.com.pk",
+                ["PayPro:Username"] = "LiveMerchant",
+                ["PayPro:Password"] = "SuperSecretPass!",
+                ["PayPro:ClientId"] = "LiveClient",
+                ["PayPro:ClientSecret"] = "SuperSecretClient!"
+            })
+            .Build();
+
+        var check = new EventLand.Api.Health.PayProHealthCheck(config);
+        var result = await check.CheckHealthAsync(new Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckContext());
+
+        Assert.Equal(Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Healthy, result.Status);
+        Assert.DoesNotContain("SuperSecretPass!", result.Description);
+        Assert.DoesNotContain("SuperSecretClient!", result.Description);
+        Assert.DoesNotContain("LiveMerchant", result.Description);
+    }
+
+    [Fact]
+    public async Task YamlConfiguration_BindsPayProLiveCredentialsWithSpecialChars_ToBothOptionsAndHealthCheck()
+    {
+        var yaml = @"
+PayPro:
+  Environment: ""Production""
+  BaseUrl: ""https://api.paypro.com.pk""
+  Username: ""Event_Land_Live""
+  Password: ""P@ss:w0rd!#123^""
+  ClientId: ""client_live_id""
+  ClientSecret: ""sec:ret#live!456""
+  ReturnUrl: ""https://eventland.pk/payments/return""
+";
+        using var stream = new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes(yaml));
+        var config = new ConfigurationBuilder()
+            .AddYamlStream(stream)
+            .Build();
+
+        var appOptions = new PayProOptions();
+        config.GetSection(PayProOptions.SectionName).Bind(appOptions);
+
+        var moduleOptions = new EventLand.Modules.PayPro.Options.PayProOptions();
+        config.GetSection(EventLand.Modules.PayPro.Options.PayProOptions.SectionName).Bind(moduleOptions);
+
+        Assert.True(appOptions.ValidateForLive().IsValid);
+        Assert.Equal("https://api.paypro.com.pk", appOptions.GetNormalizedBaseUrl());
+        Assert.Equal("P@ss:w0rd!#123^", appOptions.Password);
+        Assert.Equal("sec:ret#live!456", appOptions.ClientSecret);
+
+        Assert.True(moduleOptions.Validate().IsValid);
+        Assert.True(moduleOptions.IsProduction);
+        Assert.Equal(appOptions.ClientId, moduleOptions.ClientId);
+        Assert.Equal(appOptions.Password, moduleOptions.Password);
+
+        var check = new EventLand.Api.Health.PayProHealthCheck(config);
+        var health = await check.CheckHealthAsync(new Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckContext());
+        Assert.Equal(Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Healthy, health.Status);
+        Assert.DoesNotContain("P@ss:w0rd!#123^", health.Description);
+    }
+
+    [Fact]
+    public async Task PayProClient_WithLiveReloadingOptionsMonitor_ReauthenticatesOnCredentialChange()
+    {
+        var tempYamlPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"paypro-test-{Guid.NewGuid():N}.yml");
+        try
+        {
+            await System.IO.File.WriteAllTextAsync(tempYamlPath, @"
+PayPro:
+  Environment: ""Production""
+  BaseUrl: ""https://api.paypro.com.pk""
+  Username: ""MerchantA""
+  Password: ""PassA""
+  ClientId: ""ClientA""
+  ClientSecret: ""SecretA""
+");
+
+            var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+            var config = new ConfigurationBuilder()
+                .AddYamlFile(tempYamlPath, optional: false, reloadOnChange: false)
+                .Build();
+            services.AddOptions<PayProOptions>().Bind(config.GetSection(PayProOptions.SectionName));
+            using var sp = services.BuildServiceProvider();
+            var monitor = sp.GetRequiredService<IOptionsMonitor<PayProOptions>>();
+
+            int authCalls = 0;
+            var fakeHandler = new FakeHttpMessageHandler(req =>
+            {
+                authCalls++;
+                var res = new HttpResponseMessage(HttpStatusCode.OK);
+                res.Headers.Add("Token", $"token_{authCalls}");
+                return res;
+            });
+
+            using var client = new PayProClient(new HttpClient(fakeHandler), monitor, new MemoryCache(new MemoryCacheOptions()), NullLogger<PayProClient>.Instance);
+            var token1 = await client.GetAuthTokenAsync();
+
+            // Simulate credential rotation in YAML and config reload
+            await System.IO.File.WriteAllTextAsync(tempYamlPath, @"
+PayPro:
+  Environment: ""Production""
+  BaseUrl: ""https://api.paypro.com.pk""
+  Username: ""MerchantA""
+  Password: ""PassB""
+  ClientId: ""ClientA""
+  ClientSecret: ""SecretB""
+");
+            config.Reload();
+
+            var token2 = await client.GetAuthTokenAsync();
+
+            Assert.Equal("token_1", token1);
+            Assert.Equal("token_2", token2);
+            Assert.Equal(2, authCalls);
+        }
+        finally
+        {
+            if (System.IO.File.Exists(tempYamlPath))
+                System.IO.File.Delete(tempYamlPath);
+        }
     }
 }

@@ -8,10 +8,43 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.ResponseCompression;
+using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.OpenApi;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Optional untracked YAML & JSON secret override files (gitignored & excluded from publish/Docker)
+builder.Configuration
+    .AddYamlFile("secrets.yml", optional: true, reloadOnChange: true)
+    .AddYamlFile($"secrets.{builder.Environment.EnvironmentName}.yml", optional: true, reloadOnChange: true)
+    .AddYamlFile("secrets.live.yml", optional: true, reloadOnChange: true)
+    .AddJsonFile("appsettings.local.json", optional: true, reloadOnChange: true)
+    .AddJsonFile($"appsettings.{builder.Environment.EnvironmentName}.local.json", optional: true, reloadOnChange: true);
+
+var customSecretsYamlPath = Environment.GetEnvironmentVariable("SECRETS_YAML_PATH")
+                            ?? builder.Configuration["Secrets:YamlPath"];
+if (!string.IsNullOrWhiteSpace(customSecretsYamlPath))
+{
+    var fullPath = Path.GetFullPath(customSecretsYamlPath);
+    var dir = Path.GetDirectoryName(fullPath);
+    var fileName = Path.GetFileName(fullPath);
+    if (!string.IsNullOrWhiteSpace(dir) && !string.IsNullOrWhiteSpace(fileName))
+    {
+        builder.Configuration.AddYamlFile(
+            provider: new PhysicalFileProvider(dir),
+            path: fileName,
+            optional: false,
+            reloadOnChange: true);
+    }
+}
+
+// Re-apply environment variables and command-line args so runtime env overrides stay highest priority
+builder.Configuration.AddEnvironmentVariables();
+if (args.Length > 0)
+{
+    builder.Configuration.AddCommandLine(args);
+}
 
 // Configure Forwarded Headers for reverse proxies (IIS, Nginx, Cloudflare, Docker)
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
@@ -409,6 +442,22 @@ using (var scope = app.Services.CreateScope())
         await authService.EnsureSuperAdminCreatedAsync();
 
         logger.LogInformation("Database seeding completed successfully.");
+
+        var payProOpts = scope.ServiceProvider
+            .GetRequiredService<Microsoft.Extensions.Options.IOptions<EventLand.Application.Common.Models.PayProOptions>>().Value;
+        var (payProValid, payProIssues) = payProOpts.ValidateForLive();
+        if (!payProValid)
+        {
+            logger.LogWarning(
+                "PayPro Live gateway configuration has missing/invalid settings [{Issues}]. Supply credentials via environment variables (PayPro__*), user-secrets, or appsettings.{Env}.local.json.",
+                string.Join(", ", payProIssues),
+                app.Environment.EnvironmentName);
+        }
+        else
+        {
+            logger.LogInformation("PayPro gateway configured for {Environment} ({BaseUrl}).",
+                payProOpts.Environment, payProOpts.GetNormalizedBaseUrl());
+        }
     }
     catch (Exception ex)
     {

@@ -9,6 +9,7 @@ using EventLand.Modules.PayPro.Entities;
 using EventLand.Modules.PayPro.Options;
 using EventLand.Modules.PayPro.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -17,8 +18,23 @@ public class ReconciliationService : IReconciliationService
     private readonly IPayProApiClient _apiClient;
     private readonly IPayProDbContext _dbContext;
     private readonly IOrderService _orderService;
-    private readonly PayProOptions _options;
+    private readonly IOptionsMonitor<PayProOptions> _optionsMonitor;
     private readonly ILogger<ReconciliationService> _logger;
+
+    [ActivatorUtilitiesConstructor]
+    public ReconciliationService(
+        IPayProApiClient apiClient,
+        IPayProDbContext dbContext,
+        IOrderService orderService,
+        IOptionsMonitor<PayProOptions> optionsMonitor,
+        ILogger<ReconciliationService> logger)
+    {
+        _apiClient = apiClient;
+        _dbContext = dbContext;
+        _orderService = orderService;
+        _optionsMonitor = optionsMonitor;
+        _logger = logger;
+    }
 
     public ReconciliationService(
         IPayProApiClient apiClient,
@@ -26,13 +42,11 @@ public class ReconciliationService : IReconciliationService
         IOrderService orderService,
         IOptions<PayProOptions> options,
         ILogger<ReconciliationService> logger)
+        : this(apiClient, dbContext, orderService, new StaticPayProOptionsMonitor(options.Value), logger)
     {
-        _apiClient = apiClient;
-        _dbContext = dbContext;
-        _orderService = orderService;
-        _options = options.Value;
-        _logger = logger;
     }
+
+    private PayProOptions _options => _optionsMonitor.CurrentValue;
 
     public async Task<ReconciliationSummary> ReconcilePendingOrdersAsync(
         int? olderThanMinutes = null,

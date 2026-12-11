@@ -103,15 +103,37 @@ public sealed class PayProHealthCheck : IHealthCheck
 
     public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {
-        var baseUrl = _configuration["PayPro:BaseUrl"];
-        var merchantId = _configuration["PayPro:MerchantId"];
+        var baseUrl = _configuration["PayPro:BaseUrl"] ?? _configuration["PayPro:ApiUrl"];
+        var username = _configuration["PayPro:Username"] ?? _configuration["PayPro:MerchantId"];
+        var password = _configuration["PayPro:Password"];
+        var clientId = _configuration["PayPro:ClientId"];
+        var clientSecret = _configuration["PayPro:ClientSecret"];
+        var env = _configuration["PayPro:Environment"] ?? "Production";
 
-        if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(merchantId))
+        var missing = new List<string>(5);
+        if (string.IsNullOrWhiteSpace(baseUrl)) missing.Add("BaseUrl");
+        if (string.IsNullOrWhiteSpace(username)) missing.Add("Username");
+        if (string.IsNullOrWhiteSpace(password)) missing.Add("Password");
+        if (string.IsNullOrWhiteSpace(clientId)) missing.Add("ClientId");
+        if (string.IsNullOrWhiteSpace(clientSecret)) missing.Add("ClientSecret");
+
+        if (missing.Count > 0)
         {
-            return Task.FromResult(HealthCheckResult.Degraded("PayPro integration settings are not fully configured in environment."));
+            return Task.FromResult(HealthCheckResult.Degraded(
+                $"PayPro integration settings are incomplete in environment (missing: {string.Join(", ", missing)})."));
         }
 
-        return Task.FromResult(HealthCheckResult.Healthy("PayPro merchant configuration loaded."));
+        if ((string.Equals(env, "Production", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(env, "Live", StringComparison.OrdinalIgnoreCase)) &&
+            (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) ||
+             !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+             uri.Host.Contains("demoapi", StringComparison.OrdinalIgnoreCase)))
+        {
+            return Task.FromResult(HealthCheckResult.Degraded(
+                "PayPro Production environment requires a live HTTPS BaseUrl."));
+        }
+
+        return Task.FromResult(HealthCheckResult.Healthy($"PayPro gateway configuration loaded ({env})."));
     }
 }
 

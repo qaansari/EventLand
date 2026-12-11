@@ -54,11 +54,26 @@ public class PayProOptions
     public string ReturnUrl { get; set; } = string.Empty;
 
     /// <summary>
-    /// Indicates whether the gateway is configured in Demo / Sandbox mode.
+    /// Normalized BaseUrl without trailing slash.
     /// </summary>
-    public bool IsDemo => string.Equals(Environment, "Demo", StringComparison.OrdinalIgnoreCase) ||
-                          string.Equals(Environment, "Test", StringComparison.OrdinalIgnoreCase) ||
-                          string.Equals(Environment, "Development", StringComparison.OrdinalIgnoreCase);
+    public string GetNormalizedBaseUrl() => (BaseUrl ?? string.Empty).Trim().TrimEnd('/');
+
+    /// <summary>
+    /// Indicates whether the gateway is configured in Live / Production mode.
+    /// </summary>
+    public bool IsProduction =>
+        string.Equals(Environment, "Production", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(Environment, "Live", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Indicates whether the gateway is configured in Demo / Sandbox mode.
+    /// Never treats an explicit Production/Live configuration as Demo.
+    /// </summary>
+    public bool IsDemo =>
+        !IsProduction &&
+        (string.Equals(Environment, "Demo", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(Environment, "Test", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(Environment, "Development", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Backward compatibility alias for IsDemo.
@@ -80,4 +95,55 @@ public class PayProOptions
 
         return (missing.Count == 0, missing);
     }
+
+    /// <summary>
+    /// Validates full live gateway configuration including webhook Password and HTTPS requirement.
+    /// Returns missing or invalid configuration key names without exposing secrets.
+    /// </summary>
+    public (bool IsValid, IReadOnlyList<string> Issues) ValidateForLive()
+    {
+        var issues = new List<string>(Validate().MissingKeys);
+
+        if (string.IsNullOrWhiteSpace(Password))
+            issues.Add("PayPro:Password");
+
+        var normalizedBase = GetNormalizedBaseUrl();
+        if (!string.IsNullOrWhiteSpace(normalizedBase))
+        {
+            if (!Uri.TryCreate(normalizedBase, UriKind.Absolute, out var uri))
+            {
+                issues.Add("PayPro:BaseUrl (invalid URI)");
+            }
+            else if (IsProduction)
+            {
+                if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                    issues.Add("PayPro:BaseUrl (HTTPS required in Production)");
+
+                if (uri.Host.Contains("demoapi", StringComparison.OrdinalIgnoreCase))
+                    issues.Add("PayPro:BaseUrl (demo host not permitted in Production)");
+            }
+        }
+
+        return (issues.Count == 0, issues);
+    }
+
+    public override string ToString()
+    {
+        var maskedClient = string.IsNullOrEmpty(ClientId) ? "[EMPTY]" : "[REDACTED]";
+        var maskedUser = string.IsNullOrEmpty(Username) ? "[EMPTY]" : "[REDACTED]";
+        var maskedSecret = string.IsNullOrEmpty(ClientSecret) ? "[EMPTY]" : "[REDACTED]";
+        var maskedPass = string.IsNullOrEmpty(Password) ? "[EMPTY]" : "[REDACTED]";
+        return $"[PayProOptions: Environment={Environment}, BaseUrl={GetNormalizedBaseUrl()}, ClientId={maskedClient}, Username={maskedUser}, ClientSecret={maskedSecret}, Password={maskedPass}]";
+    }
+}
+
+/// <summary>
+/// Wraps a static IOptions instance as an IOptionsMonitor for unit test construction.
+/// </summary>
+public sealed class StaticPayProOptionsMonitor : Microsoft.Extensions.Options.IOptionsMonitor<PayProOptions>
+{
+    public StaticPayProOptionsMonitor(PayProOptions currentValue) => CurrentValue = currentValue;
+    public PayProOptions CurrentValue { get; }
+    public PayProOptions Get(string? name) => CurrentValue;
+    public IDisposable? OnChange(Action<PayProOptions, string?> listener) => null;
 }

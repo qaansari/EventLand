@@ -10,6 +10,7 @@ using EventLand.Modules.PayPro.Entities;
 using EventLand.Modules.PayPro.Options;
 using EventLand.Modules.PayPro.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -18,8 +19,23 @@ public class OrderService : IOrderService
     private readonly IPayProApiClient _apiClient;
     private readonly IPayProDbContext _dbContext;
     private readonly IPayProOrderPaidHandler _paidHandler;
-    private readonly PayProOptions _options;
+    private readonly IOptionsMonitor<PayProOptions> _optionsMonitor;
     private readonly ILogger<OrderService> _logger;
+
+    [ActivatorUtilitiesConstructor]
+    public OrderService(
+        IPayProApiClient apiClient,
+        IPayProDbContext dbContext,
+        IPayProOrderPaidHandler paidHandler,
+        IOptionsMonitor<PayProOptions> optionsMonitor,
+        ILogger<OrderService> logger)
+    {
+        _apiClient = apiClient;
+        _dbContext = dbContext;
+        _paidHandler = paidHandler;
+        _optionsMonitor = optionsMonitor;
+        _logger = logger;
+    }
 
     public OrderService(
         IPayProApiClient apiClient,
@@ -27,13 +43,11 @@ public class OrderService : IOrderService
         IPayProOrderPaidHandler paidHandler,
         IOptions<PayProOptions> options,
         ILogger<OrderService> logger)
+        : this(apiClient, dbContext, paidHandler, new StaticPayProOptionsMonitor(options.Value), logger)
     {
-        _apiClient = apiClient;
-        _dbContext = dbContext;
-        _paidHandler = paidHandler;
-        _options = options.Value;
-        _logger = logger;
     }
+
+    private PayProOptions _options => _optionsMonitor.CurrentValue;
 
     private string AppendCallbackUrl(string? click2PayUrl, string? returnUrl)
     {

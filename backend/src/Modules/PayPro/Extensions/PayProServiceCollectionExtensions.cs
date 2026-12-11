@@ -29,22 +29,32 @@ public static class PayProServiceCollectionExtensions
         services.AddHttpClient<IPayProAuthTokenProvider, PayProAuthTokenProvider>((sp, client) =>
         {
             var options = sp.GetRequiredService<IOptions<PayProOptions>>().Value;
-            if (Uri.TryCreate(options.BaseUrl, UriKind.Absolute, out var baseUri))
+            if (Uri.TryCreate(options.GetNormalizedBaseUrl(), UriKind.Absolute, out var baseUri))
             {
                 client.BaseAddress = baseUri;
             }
             client.Timeout = TimeSpan.FromSeconds(15);
+        })
+        .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            ConnectTimeout = TimeSpan.FromSeconds(10)
         });
 
         // 4. Resilient Typed HttpClient for PayPro API Client
         services.AddHttpClient<IPayProApiClient, PayProApiClient>((sp, client) =>
         {
             var options = sp.GetRequiredService<IOptions<PayProOptions>>().Value;
-            if (Uri.TryCreate(options.BaseUrl, UriKind.Absolute, out var baseUri))
+            if (Uri.TryCreate(options.GetNormalizedBaseUrl(), UriKind.Absolute, out var baseUri))
             {
                 client.BaseAddress = baseUri;
             }
             client.Timeout = TimeSpan.FromSeconds(25);
+        })
+        .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            ConnectTimeout = TimeSpan.FromSeconds(10)
         })
         .AddResilienceHandler("paypro-resilience-pipeline", builder =>
         {

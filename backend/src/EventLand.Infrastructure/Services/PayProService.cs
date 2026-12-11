@@ -14,6 +14,7 @@ using EventLand.Application.Interfaces;
 using EventLand.Domain.Entities;
 using EventLand.Domain.Enums;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using EventLand.Modules.PayPro.Entities;
@@ -26,12 +27,31 @@ using EventLand.Modules.PayPro.Persistence;
 public class PayProService : IPayProService
 {
     private readonly IPayProClient _payProClient;
-    private readonly PayProOptions _options;
+    private readonly IOptionsMonitor<PayProOptions> _optionsMonitor;
     private readonly IApplicationDbContext _context;
     private readonly IPayProDbContext _payProDbContext;
     private readonly ICacheService? _cacheService;
     private readonly INotificationService _notificationService;
     private readonly ILogger<PayProService> _logger;
+
+    [ActivatorUtilitiesConstructor]
+    public PayProService(
+        IPayProClient payProClient,
+        IOptionsMonitor<PayProOptions> optionsMonitor,
+        IApplicationDbContext context,
+        IPayProDbContext payProDbContext,
+        INotificationService notificationService,
+        ILogger<PayProService> logger,
+        ICacheService? cacheService = null)
+    {
+        _payProClient = payProClient;
+        _optionsMonitor = optionsMonitor;
+        _context = context;
+        _payProDbContext = payProDbContext;
+        _notificationService = notificationService;
+        _logger = logger;
+        _cacheService = cacheService;
+    }
 
     public PayProService(
         IPayProClient payProClient,
@@ -41,15 +61,11 @@ public class PayProService : IPayProService
         INotificationService notificationService,
         ILogger<PayProService> logger,
         ICacheService? cacheService = null)
+        : this(payProClient, new StaticPayProOptionsMonitor(options.Value), context, payProDbContext, notificationService, logger, cacheService)
     {
-        _payProClient = payProClient;
-        _options = options.Value;
-        _context = context;
-        _payProDbContext = payProDbContext;
-        _notificationService = notificationService;
-        _logger = logger;
-        _cacheService = cacheService;
     }
+
+    private PayProOptions CurrentOptions => _optionsMonitor.CurrentValue;
 
     /// <inheritdoc />
     public async Task<CreatePaymentResponseDto> CreatePaymentAsync(
@@ -61,7 +77,18 @@ public class PayProService : IPayProService
         if (string.IsNullOrWhiteSpace(bookingRef))
             throw new ArgumentException("Booking reference cannot be empty.", nameof(bookingRef));
 
+        if (!CurrentOptions.IsDemo)
+        {
+            var (isValid, missingKeys) = CurrentOptions.Validate();
+            if (!isValid)
+            {
+                _logger.LogError("Cannot initiate live PayPro payment: missing gateway configuration [{MissingKeys}].", string.Join(", ", missingKeys));
+                throw new InvalidOperationException("PayPro payment gateway credentials are not fully configured.");
+            }
+        }
+
         var booking = await _context.Bookings
+            .AsSplitQuery()
             .Include(b => b.PaymentTransactions)
             .FirstOrDefaultAsync(b => b.BookingRef == bookingRef && !b.IsDeleted, cancellationToken);
 
@@ -172,12 +199,11 @@ public class PayProService : IPayProService
                 click2Pay = paymentUrl,
                 voucherCode = voucherCode,
                 billUrl = orderResult.BillUrl,
-                environment = _options.Environment
+                environment = CurrentOptions.Environment
             })
         };
 
         _context.PaymentTransactions.Add(transaction);
-        await _context.SaveChangesAsync(cancellationToken);
 
         // Ensure an Order record exists in the PayPro module's Orders table so that
         // the IPN webhook (PayProCallbackController) and ReconciliationService can
@@ -199,7 +225,6 @@ public class PayProService : IPayProService
                 DueDate = (booking.PaymentExpiresAt?.DateTime ?? DateTime.UtcNow.AddMinutes(30)).ToUniversalTime().Date
             };
             _payProDbContext.Orders.Add(order);
-            await _payProDbContext.SaveChangesAsync(cancellationToken);
         }
         else if (existingOrder.Status != Modules.PayPro.Entities.OrderStatus.Paid)
         {
@@ -207,6 +232,11 @@ public class PayProService : IPayProService
             existingOrder.PayProId ??= string.IsNullOrWhiteSpace(voucherCode) ? null : voucherCode;
             existingOrder.Click2PayUrl ??= string.IsNullOrWhiteSpace(paymentUrl) ? null : paymentUrl;
             existingOrder.UpdatedAtUtc = DateTime.UtcNow;
+        }
+
+        await _context.SaveChangesAsync(cancellationToken);
+        if (!ReferenceEquals(_context, _payProDbContext))
+        {
             await _payProDbContext.SaveChangesAsync(cancellationToken);
         }
 
@@ -234,6 +264,7 @@ public class PayProService : IPayProService
         CancellationToken cancellationToken = default)
     {
         var query = _context.Bookings
+            .AsSplitQuery()
             .Include(b => b.TicketTier)
             .Include(b => b.BookingSeats).ThenInclude(bs => bs.Seat)
             .Include(b => b.PaymentTransactions)
@@ -326,6 +357,7 @@ public class PayProService : IPayProService
         }
 
         var booking = await _context.Bookings
+            .AsSplitQuery()
             .Include(b => b.TicketTier)
             .Include(b => b.BookingSeats).ThenInclude(bs => bs.Seat)
             .Include(b => b.PaymentTransactions)
@@ -374,7 +406,7 @@ public class PayProService : IPayProService
             payProId: ipnDto.InvoiceId,
             cancellationToken: cancellationToken);
 
-        if (!statusResult.IsSuccess && !_options.IsDemo)
+        if (!statusResult.IsSuccess && !CurrentOptions.IsDemo)
         {
             _logger.LogError("PayPro IPN callback rejected: Remote status query failed for Order {OrderNumber}.", booking.BookingRef);
             return new PayProIpnResponseDto(false, "VERIFICATION_FAILED", "Upstream payment provider verification failed.");
@@ -401,7 +433,7 @@ public class PayProService : IPayProService
 
         if (!result.IsSuccess)
         {
-            return _options.IsDemo; // In demo test mode, allow verification to proceed
+            return CurrentOptions.IsDemo; // In demo test mode, allow verification to proceed
         }
 
         return result.Status is "PAID" or "SETTLED" or "SUCCESS";

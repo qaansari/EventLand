@@ -10,7 +10,7 @@ import {
   ExternalLink,
   Zap,
   RefreshCw,
-  Sparkles,
+  CreditCard,
   Smartphone
 } from 'lucide-react';
 import { bookingsApi, paymentsApi } from '../services/api';
@@ -25,7 +25,8 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
   const { captchaToken, setCaptchaToken, consumeCaptchaToken, resetCaptcha, isCaptchaEnabled } = useCaptcha();
   const { state, context, dispatch, pollStatus } = useCheckoutMachine();
 
-  const [selectedPayProMethod, setSelectedPayProMethod] = useState('easypaisa_jazzcash');
+  const [feeQuote, setFeeQuote] = useState(null);
+  const [quoteLoading, setQuoteLoading] = useState(false);
   const payproResponse = context.payproResponse;
   const isInitiatingPayPro = Boolean(context.isInitiating);
   const createdBooking = context.booking;
@@ -57,11 +58,32 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
     setTimeout(() => setCopiedField(null), 2500);
   };
 
-  // Pricing calculations (memoized for efficiency and reactivity)
+  // Pricing calculations (memoized + synced with authoritative backend quote)
   const subtotal = useMemo(() => {
     return (selectedSeats || []).reduce((sum, s) => sum + (Number(s.price) || 1500), 0);
   }, [selectedSeats]);
-  const totalPayable = subtotal;
+
+  useEffect(() => {
+    let active = true;
+    setQuoteLoading(true);
+    paymentsApi.calculateQuote(subtotal, 'easypaisa_jazzcash')
+      .then((quote) => {
+        if (active && quote) setFeeQuote(quote);
+      })
+      .catch(() => {
+        // Fallback silently; authoritative total is still calculated server-side on booking creation
+        if (active) setFeeQuote(null);
+      })
+      .finally(() => {
+        if (active) setQuoteLoading(false);
+      });
+
+    return () => { active = false; };
+  }, [subtotal]);
+
+  const platformFee = Number(createdBooking?.platformFee ?? feeQuote?.platformFee ?? 0);
+  const processingFee = Number(createdBooking?.paymentProcessingFee ?? feeQuote?.paymentProcessingFee ?? 0);
+  const totalPayable = Number(createdBooking?.totalAmount ?? feeQuote?.totalAmount ?? subtotal);
 
   const handleProceedToPayment = (e) => {
     e.preventDefault();
@@ -152,7 +174,7 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
       const returnUrl = `${window.location.origin}/payments/return`;
       const response = await paymentsApi.createPayment(
         bookingRefToUse,
-        selectedPayProMethod,
+        'paypro',
         returnUrl
       );
 
@@ -175,14 +197,14 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
         onInvoiceCreated({
           bookingRef: bookingRefToUse,
           bookingId: booking?.id,
-          totalAmount: totalPayable,
+          totalAmount: response?.amount ?? booking?.totalAmount ?? totalPayable,
           voucherCode: voucher,
           eventTitle: event.title,
           showTitle: event.selectedShow?.showTitle || null,
           customerName: formData.name,
           customerEmail: formData.email,
           paymentStatus: 'Pending',
-          expiresAt: new Date(Date.now() + 1800000).toISOString(),
+          expiresAt: booking?.paymentExpiresAt || response?.expiresAt || new Date(Date.now() + 1800000).toISOString(),
           createdAt: new Date().toISOString()
         });
       }
@@ -205,7 +227,7 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
         payload: {
           booking,
           voucher,
-          expiresAt: new Date(Date.now() + 1800000).toISOString()
+          expiresAt: response?.expiresAt || booking?.paymentExpiresAt || new Date(Date.now() + 1800000).toISOString()
         }
       });
       showSuccess('PayPro Invoice Ready 💳', `PayPro Voucher #: ${voucher}`);
@@ -431,14 +453,28 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
 
             {/* Order Summary */}
             <div style={{ background: 'rgba(15, 23, 42, 0.5)', border: '1px solid rgba(255, 255, 255, 0.08)', borderRadius: '14px', padding: '1.25rem', marginBottom: '1.5rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.88rem', color: '#94a3b8', marginBottom: '0.6rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.88rem', color: '#94a3b8', marginBottom: '0.5rem' }}>
                 <span>Selected Seats ({selectedSeats.length}):</span>
                 <span style={{ color: '#fff', fontWeight: 600 }}>PKR {subtotal.toLocaleString()}</span>
               </div>
+              {platformFee > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', color: '#94a3b8', marginBottom: '0.45rem' }}>
+                  <span>Platform Service Fee:</span>
+                  <span style={{ color: '#e2e8f0', fontWeight: 600 }}>PKR {platformFee.toLocaleString()}</span>
+                </div>
+              )}
+              {processingFee > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', color: '#94a3b8', marginBottom: '0.6rem' }}>
+                  <span>Gateway Processing Fee:</span>
+                  <span style={{ color: '#e2e8f0', fontWeight: 600 }}>PKR {processingFee.toLocaleString()}</span>
+                </div>
+              )}
 
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '1.1rem', fontWeight: 800, color: '#fff', paddingTop: '0.75rem', borderTop: '1px solid rgba(255, 255, 255, 0.1)' }}>
                 <span>Total Amount Payable:</span>
-                <span style={{ color: '#2dd4bf' }}>PKR {totalPayable.toLocaleString()}</span>
+                <span style={{ color: '#2dd4bf' }}>
+                  {quoteLoading ? 'Calculating...' : `PKR ${totalPayable.toLocaleString()}`}
+                </span>
               </div>
             </div>
 
@@ -460,104 +496,94 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
           </form>
         )}
 
-        {/* --- STEP 2: PAYMENT METHOD SELECTION & DETAILS --- */}
+        {/* --- STEP 2: UNIFIED PAYPRO CHECKOUT REVIEW --- */}
         {state === 'payment_method' && (
           <div>
-            {/* Amount Payable Banner */}
+            {/* Itemized Amount Payable Banner */}
             <div style={{
               background: 'linear-gradient(135deg, rgba(13, 148, 136, 0.25), rgba(15, 23, 42, 0.7))',
               border: '1px solid rgba(45, 212, 191, 0.35)',
               borderRadius: '16px',
               padding: '1.25rem',
-              marginBottom: '1.5rem',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: '0.75rem'
+              marginBottom: '1.25rem'
             }}>
-              <div>
-                <span style={{ fontSize: '0.78rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.05em', fontWeight: 600 }}>
-                  Total Amount Due (PayPro)
-                </span>
-                <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#2dd4bf', letterSpacing: '-0.02em' }}>
-                  PKR {totalPayable.toLocaleString()}
+              <div style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '0.75rem',
+                marginBottom: '0.9rem'
+              }}>
+                <div>
+                  <span style={{ fontSize: '0.78rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.05em', fontWeight: 600 }}>
+                    Total Amount Due (PayPro)
+                  </span>
+                  <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#2dd4bf', letterSpacing: '-0.02em' }}>
+                    {quoteLoading ? 'Calculating...' : `PKR ${totalPayable.toLocaleString()}`}
+                  </div>
+                </div>
+                <div style={{ textAlign: 'right', fontSize: '0.8rem', color: '#94a3b8' }}>
+                  <div>{selectedSeats.length} {selectedSeats.length === 1 ? 'ticket' : 'tickets'} reserved</div>
+                  <div style={{ color: '#2dd4bf', fontWeight: 600 }}>⚡ Instant 1Pay Verification</div>
                 </div>
               </div>
-              <div style={{ textAlign: 'right', fontSize: '0.8rem', color: '#94a3b8' }}>
-                <div>{selectedSeats.length} {selectedSeats.length === 1 ? 'ticket' : 'tickets'} reserved</div>
-                <div style={{ color: '#2dd4bf', fontWeight: 600 }}>⚡ Instant 1Pay Verification</div>
+
+              <div style={{
+                borderTop: '1px solid rgba(255, 255, 255, 0.1)',
+                paddingTop: '0.75rem',
+                display: 'grid',
+                gap: '0.35rem',
+                fontSize: '0.82rem',
+                color: '#cbd5e1'
+              }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: '#94a3b8' }}>Ticket Subtotal:</span>
+                  <span>PKR {subtotal.toLocaleString()}</span>
+                </div>
+                {platformFee > 0 && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#94a3b8' }}>Platform Service Fee:</span>
+                    <span>PKR {platformFee.toLocaleString()}</span>
+                  </div>
+                )}
+                {processingFee > 0 && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#94a3b8' }}>PayPro Gateway Processing Fee:</span>
+                    <span>PKR {processingFee.toLocaleString()}</span>
+                  </div>
+                )}
               </div>
             </div>
 
-            {/* Channels Selection */}
-            <div style={{ marginBottom: '1.5rem' }}>
-              <label style={{ display: 'block', fontSize: '0.85rem', color: '#e2e8f0', fontWeight: 700, marginBottom: '0.75rem' }}>
-                Select Instant Payment Channel:
-              </label>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '0.75rem' }}>
-                {/* Channel 1: EasyPaisa & JazzCash */}
-                <div
-                  onClick={() => setSelectedPayProMethod('easypaisa_jazzcash')}
-                  style={{
-                    padding: '1rem',
-                    borderRadius: '12px',
-                    border: selectedPayProMethod === 'easypaisa_jazzcash' ? '2px solid #2dd4bf' : '1px solid rgba(255, 255, 255, 0.1)',
-                    background: selectedPayProMethod === 'easypaisa_jazzcash' ? 'rgba(13, 148, 136, 0.15)' : 'rgba(15, 23, 42, 0.5)',
-                    cursor: 'pointer',
-                    transition: 'all 0.2s ease'
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginBottom: '0.35rem' }}>
-                    <div style={{ width: '10px', height: '10px', borderRadius: '50%', background: selectedPayProMethod === 'easypaisa_jazzcash' ? '#2dd4bf' : '#64748b' }} />
-                    <Smartphone size={18} color="#38bdf8" />
-                    <span style={{ fontWeight: 700, color: '#fff', fontSize: '0.9rem' }}>EasyPaisa / JazzCash</span>
-                  </div>
-                  <p style={{ fontSize: '0.75rem', color: '#94a3b8', margin: 0, paddingLeft: '1.6rem' }}>
-                    Instant mobile wallet & OTC voucher payment
-                  </p>
-                </div>
-
-                {/* Channel 2: Zindagi QR Code */}
-                <div
-                  onClick={() => setSelectedPayProMethod('zindagi_qr')}
-                  style={{
-                    padding: '1rem',
-                    borderRadius: '12px',
-                    border: selectedPayProMethod === 'zindagi_qr' ? '2px solid #2dd4bf' : '1px solid rgba(255, 255, 255, 0.1)',
-                    background: selectedPayProMethod === 'zindagi_qr' ? 'rgba(13, 148, 136, 0.15)' : 'rgba(15, 23, 42, 0.5)',
-                    cursor: 'pointer',
-                    transition: 'all 0.2s ease'
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginBottom: '0.35rem' }}>
-                    <div style={{ width: '10px', height: '10px', borderRadius: '50%', background: selectedPayProMethod === 'zindagi_qr' ? '#2dd4bf' : '#64748b' }} />
-                    <QrCode size={18} color="#a78bfa" />
-                    <span style={{ fontWeight: 700, color: '#fff', fontSize: '0.9rem' }}>Zindagi QR Code</span>
-                  </div>
-                  <p style={{ fontSize: '0.75rem', color: '#94a3b8', margin: 0, paddingLeft: '1.6rem' }}>
-                    Scan & Pay instantly via Zindagi App
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {/* PayPro Security & Instructions Badge */}
+            {/* Unified PayPro Accepted Channels Info */}
             <div style={{
               background: 'rgba(15, 23, 42, 0.6)',
-              border: '1px solid rgba(255, 255, 255, 0.08)',
-              borderRadius: '14px',
-              padding: '1rem',
-              marginBottom: '1.5rem',
-              fontSize: '0.8rem',
-              color: '#94a3b8',
-              lineHeight: 1.5
+              border: '1px solid rgba(45, 212, 191, 0.25)',
+              borderRadius: '16px',
+              padding: '1.15rem',
+              marginBottom: '1.25rem'
             }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#2dd4bf', fontWeight: 700, marginBottom: '0.4rem' }}>
-                <ShieldCheck size={16} /> 100% SBP Authorized PayPro Gateway Integration
+              <div style={{ fontSize: '0.85rem', color: '#e2e8f0', fontWeight: 700, marginBottom: '0.75rem' }}>
+                Pay Securely via PayPro Hosted Checkout:
               </div>
-              When you click proceed, you will connect to PayPro to complete your payment via EasyPaisa/JazzCash or scan the Zindagi QR Code.
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 170px), 1fr))', gap: '0.6rem', marginBottom: '0.85rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.6rem 0.75rem', borderRadius: '10px', background: 'rgba(255, 255, 255, 0.04)', border: '1px solid rgba(255, 255, 255, 0.08)', fontSize: '0.8rem', color: '#f8fafc', fontWeight: 600 }}>
+                  <Smartphone size={16} color="#38bdf8" /> EasyPaisa / JazzCash
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.6rem 0.75rem', borderRadius: '10px', background: 'rgba(255, 255, 255, 0.04)', border: '1px solid rgba(255, 255, 255, 0.08)', fontSize: '0.8rem', color: '#f8fafc', fontWeight: 600 }}>
+                  <CreditCard size={16} color="#2dd4bf" /> Visa / MasterCard
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.6rem 0.75rem', borderRadius: '10px', background: 'rgba(255, 255, 255, 0.04)', border: '1px solid rgba(255, 255, 255, 0.08)', fontSize: '0.8rem', color: '#f8fafc', fontWeight: 600 }}>
+                  <QrCode size={16} color="#a78bfa" /> Zindagi QR / Raast
+                </div>
+              </div>
+              <div style={{ fontSize: '0.8rem', color: '#94a3b8', lineHeight: 1.5 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', color: '#2dd4bf', fontWeight: 700, marginBottom: '0.3rem' }}>
+                  <ShieldCheck size={15} /> 100% SBP Authorized PayPro Gateway
+                </div>
+                You will be redirected to PayPro&apos;s official secure portal (or issued a 1Link Consumer ID) where you can complete payment using your preferred card, mobile wallet, QR, or banking app.
+              </div>
             </div>
 
             {/* Actions */}

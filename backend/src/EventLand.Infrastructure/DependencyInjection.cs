@@ -1,5 +1,6 @@
 namespace EventLand.Infrastructure;
 
+using System.Net.Http;
 using System.Text;
 using EventLand.Application.Common.Interfaces;
 using EventLand.Application.Interfaces;
@@ -13,7 +14,10 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Http.Resilience;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
+using Polly;
 
 public static class DependencyInjection
 {
@@ -142,9 +146,50 @@ public static class DependencyInjection
 
         services.AddScoped<IPaymentFeeService, PaymentFeeService>();
 
-        services.AddHttpClient<IPayProClient, PayProClient>(client =>
+        services.AddHttpClient<IPayProClient, PayProClient>((sp, client) =>
         {
-            client.Timeout = TimeSpan.FromSeconds(15);
+            var payProOptions = sp.GetRequiredService<IOptions<EventLand.Application.Common.Models.PayProOptions>>().Value;
+            if (Uri.TryCreate(payProOptions.GetNormalizedBaseUrl(), UriKind.Absolute, out var baseUri))
+            {
+                client.BaseAddress = baseUri;
+            }
+            client.Timeout = TimeSpan.FromSeconds(25);
+        })
+        .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            ConnectTimeout = TimeSpan.FromSeconds(10)
+        })
+        .AddResilienceHandler("paypro-client-resilience", builder =>
+        {
+            builder.AddTimeout(TimeSpan.FromSeconds(15));
+            builder.AddRetry(new HttpRetryStrategyOptions
+            {
+                MaxRetryAttempts = 3,
+                Delay = TimeSpan.FromSeconds(1),
+                BackoffType = DelayBackoffType.Exponential,
+                UseJitter = true,
+                ShouldHandle = args =>
+                {
+                    if (args.Outcome.Exception is HttpRequestException || args.Outcome.Exception is TimeoutException)
+                        return ValueTask.FromResult(true);
+
+                    if (args.Outcome.Result != null)
+                    {
+                        var status = (int)args.Outcome.Result.StatusCode;
+                        return ValueTask.FromResult(status >= 500 || status == 408);
+                    }
+
+                    return ValueTask.FromResult(false);
+                }
+            });
+            builder.AddCircuitBreaker(new HttpCircuitBreakerStrategyOptions
+            {
+                FailureRatio = 0.5,
+                SamplingDuration = TimeSpan.FromSeconds(30),
+                MinimumThroughput = 5,
+                BreakDuration = TimeSpan.FromSeconds(15)
+            });
         });
 
         services.AddScoped<IPayProService, PayProService>();

@@ -139,9 +139,10 @@ public class PayProCallbackControllerTests
             Assert.Equal(OrderStatus.Paid, updatedOrder.Status);
             Assert.NotNull(updatedOrder.DatePaid);
 
-            // Verify audit log exists and password is NOT present
+            // Verify audit log exists and neither username nor password is present
             var auditLog = await db.PayProCallbackLogs.FirstAsync();
             Assert.DoesNotContain("Demo@EV26", auditLog.RequestBody);
+            Assert.DoesNotContain("Event_land", auditLog.RequestBody);
             Assert.Contains("[REDACTED]", auditLog.RequestBody);
         }
     }
@@ -178,6 +179,33 @@ public class PayProCallbackControllerTests
             Assert.Single(items);
             Assert.Equal("00", items[0].StatusCode);
             Assert.Equal("INV0012", items[0].InvoiceID);
+        }
+    }
+
+    [Fact]
+    public async Task HandlePayProCallback_WhenServerCredentialsUnconfigured_FailsClosedWith02()
+    {
+        var (db, conn) = CreateSqliteDb();
+        using (conn)
+        using (db)
+        {
+            var emptyOptions = Options.Create(new PayProOptions());
+            var orderService = new OrderService(null!, db, new DefaultPayProOrderPaidHandler(), emptyOptions, NullLogger<OrderService>.Instance);
+            var controller = new PayProCallbackController(orderService, db, emptyOptions, NullLogger<PayProCallbackController>.Instance);
+
+            var dto = new PayProCallbackRequestDto
+            {
+                Username = "attacker",
+                Password = "password",
+                CsvInvoiceIds = "INV0011"
+            };
+
+            var actionResult = await controller.HandlePayProCallback(dto);
+            var okResult = Assert.IsType<OkObjectResult>(actionResult);
+            var items = Assert.IsAssignableFrom<List<PayProCallbackResponseItem>>(okResult.Value);
+
+            Assert.Single(items);
+            Assert.Equal("02", items[0].StatusCode);
         }
     }
 }

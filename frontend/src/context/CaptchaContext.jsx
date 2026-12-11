@@ -14,7 +14,6 @@ export function CaptchaProvider({ children }) {
 
   // Keep a ref to the current token for synchronous consumption
   const tokenRef = useRef(captchaToken);
-  tokenRef.current = captchaToken;
 
   useEffect(() => {
     let isMounted = true;
@@ -36,18 +35,21 @@ export function CaptchaProvider({ children }) {
   }, []);
 
   const setCaptchaToken = useCallback((token) => {
+    tokenRef.current = token;
     setCaptchaTokenState(token);
   }, []);
 
   // Consumes the current captcha token for a sensitive action and resets it for replay protection
   const consumeCaptchaToken = useCallback(() => {
     const current = tokenRef.current;
+    tokenRef.current = null;
     setCaptchaTokenState(null);
     return current;
   }, []);
 
   // Triggers challenge widget reset (e.g. after consumption, 403 bot error, or expiry)
   const resetCaptcha = useCallback(() => {
+    tokenRef.current = null;
     setCaptchaTokenState(null);
     setResetSignal((prev) => prev + 1);
   }, []);
