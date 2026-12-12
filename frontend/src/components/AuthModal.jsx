@@ -104,6 +104,8 @@ export default function AuthModal({ onClose, onLoginSuccess, initialMode = 'logi
       role: userRole,
       rawRole,
       roleName: rawRole,
+      organizerId: authData.user?.organizerId ?? null,
+      organizerName: authData.user?.organizerName ?? null,
       imageUrl: authData.user?.imageUrl || null,
       token: authData.token
     });

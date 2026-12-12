@@ -25,18 +25,34 @@ public class AdminEventsController : ControllerBase
         [FromQuery] int pageNumber = 1,
         [FromQuery] int pageSize = 10)
     {
-        var result = await _adminService.GetEventsAsync(pageNumber, pageSize);
+        bool isAdmin = User.IsAdmin();
+        int? organizerId = isAdmin ? null : User.GetOrganizerId();
+        if (!isAdmin && !organizerId.HasValue) return Forbid();
+
+        var result = await _adminService.GetEventsAsync(pageNumber, pageSize, organizerId);
         return Ok(result);
     }
 
     [HttpGet("{id:int}")]
     public async Task<ActionResult<EventDetailDto>> GetEventById(int id)
     {
-        var ev = await _adminService.GetEventByIdAsync(id);
-        return Ok(ev);
+        bool isAdmin = User.IsAdmin();
+        int? organizerId = isAdmin ? null : User.GetOrganizerId();
+        if (!isAdmin && !organizerId.HasValue) return Forbid();
+
+        try
+        {
+            var ev = await _adminService.GetEventByIdAsync(id, organizerId);
+            return Ok(ev);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
     }
 
     [HttpPost]
+    [Authorize(Policy = AppPolicies.RequireAdmin)]
     public async Task<ActionResult<EventDetailDto>> CreateEvent([FromBody] CreateAdminEventDto dto)
     {
         if (!User.IsAdmin())
@@ -53,6 +69,7 @@ public class AdminEventsController : ControllerBase
     }
 
     [HttpPut("{id:int}")]
+    [Authorize(Policy = AppPolicies.RequireAdmin)]
     public async Task<ActionResult<EventDetailDto>> UpdateEvent(int id, [FromBody] UpdateAdminEventDto dto)
     {
         int? scopedOrgId = User.IsAdmin() ? null : User.GetOrganizerId();
@@ -75,6 +92,7 @@ public class AdminEventsController : ControllerBase
     }
 
     [HttpDelete("{id:int}")]
+    [Authorize(Policy = AppPolicies.RequireAdmin)]
     public async Task<ActionResult> DeleteEvent(int id)
     {
         int? scopedOrgId = User.IsAdmin() ? null : User.GetOrganizerId();
@@ -86,6 +104,7 @@ public class AdminEventsController : ControllerBase
     }
 
     [HttpPatch("{id:int}/close")]
+    [Authorize(Policy = AppPolicies.RequireAdmin)]
     public async Task<ActionResult<EventDetailDto>> ToggleClose(int id, [FromQuery] bool isClosed = true)
     {
         int? scopedOrgId = User.IsAdmin() ? null : User.GetOrganizerId();

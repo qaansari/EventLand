@@ -289,6 +289,57 @@ public class PayProHardeningAndVisibilityTests : IDisposable
         csvText.Should().NotContain("EVL-UNPAID-2");
     }
 
+    [Fact]
+    public async Task AdminEventsController_ScopesGetEventsToOrganizer_AndLocksMutationsToAdmin()
+    {
+        using var context = CreateContext();
+        var country = new Country { Id = 1, Name = "Pakistan", Code = "PK" };
+        var city = new City { Id = 1, Name = "Karachi", CountryId = 1, Country = country };
+        var venue = new Venue { Id = 1, Name = "Arts Council", CityId = 1, City = city };
+        var org42 = new Organizer { Id = 42, Name = "Org 42", Email = "org42@test.com" };
+        var org99 = new Organizer { Id = 99, Name = "Org 99", Email = "org99@test.com" };
+        var ev42 = new Event { Id = 420, Title = "Org 42 Concert", OrganizerId = 42, Organizer = org42, CountryId = 1, Country = country, CityId = 1, City = city, VenueId = 1, Venue = venue };
+        var ev99 = new Event { Id = 990, Title = "Org 99 Concert", OrganizerId = 99, Organizer = org99, CountryId = 1, Country = country, CityId = 1, City = city, VenueId = 1, Venue = venue };
+
+        context.Countries.Add(country);
+        context.Cities.Add(city);
+        context.Venues.Add(venue);
+        context.Organizers.AddRange(org42, org99);
+        context.Events.AddRange(ev42, ev99);
+        await context.SaveChangesAsync();
+
+        var adminService = new AdminService(context, new FakeCacheService(), NullLogger<AdminService>.Instance);
+        var controller = new AdminEventsController(adminService);
+        var identity = new ClaimsIdentity(new[]
+        {
+            new Claim(ClaimTypes.Role, "Organizer"),
+            new Claim("organizerId", "42")
+        }, "TestAuth");
+        controller.ControllerContext = new ControllerContext
+        {
+            HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(identity) }
+        };
+
+        var result = await controller.GetEvents(1, 50);
+        var ok = result.Result.Should().BeOfType<OkObjectResult>().Subject;
+        var paged = ok.Value.Should().BeOfType<PagedResult<EventSummaryDto>>().Subject;
+        paged.Items.Should().ContainSingle(e => e.Id == 420 && e.OrganizerId == 42);
+
+        foreach (var methodName in new[]
+        {
+            nameof(AdminEventsController.CreateEvent),
+            nameof(AdminEventsController.UpdateEvent),
+            nameof(AdminEventsController.DeleteEvent),
+            nameof(AdminEventsController.ToggleClose)
+        })
+        {
+            var method = typeof(AdminEventsController).GetMethod(methodName);
+            method.Should().NotBeNull();
+            var attrs = method!.GetCustomAttributes(typeof(AuthorizeAttribute), inherit: true);
+            attrs.Should().ContainSingle(a => ((AuthorizeAttribute)a).Policy == AppPolicies.RequireAdmin);
+        }
+    }
+
     private sealed class FakeCacheService : ICacheService
     {
         public Task<T?> GetAsync<T>(string key) => Task.FromResult<T?>(default);

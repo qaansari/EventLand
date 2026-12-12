@@ -613,7 +613,7 @@ public class AdminService : IAdminService
     }
 
     // --- Events CRUD ---
-    public async Task<PagedResult<EventSummaryDto>> GetEventsAsync(int pageNumber = 1, int pageSize = 10)
+    public async Task<PagedResult<EventSummaryDto>> GetEventsAsync(int pageNumber = 1, int pageSize = 10, int? organizerId = null)
     {
         pageNumber = Math.Max(1, pageNumber);
         pageSize = Math.Clamp(pageSize, 1, 100);
@@ -622,10 +622,15 @@ public class AdminService : IAdminService
             .AsNoTracking()
             .Where(e => !e.IsDeleted);
 
+        if (organizerId.HasValue && organizerId.Value > 0)
+        {
+            query = query.Where(e => e.OrganizerId == organizerId.Value);
+        }
+
         var totalCount = await query.CountAsync();
 
         var items = await query
-            .OrderByDescending(e => e.CreatedAt)
+            .OrderByDescending(e => e.Id)
             .Skip((pageNumber - 1) * pageSize)
             .Take(pageSize)
             .Select(e => new EventSummaryDto(
@@ -668,9 +673,12 @@ public class AdminService : IAdminService
         return new PagedResult<EventSummaryDto>(items, totalCount, pageNumber, pageSize);
     }
 
-    public async Task<EventDetailDto> GetEventByIdAsync(int eventId)
+    public async Task<EventDetailDto> GetEventByIdAsync(int eventId, int? organizerId = null)
     {
-        return await GetEventDetailDtoAsync(eventId);
+        var detail = await GetEventDetailDtoAsync(eventId);
+        if (organizerId.HasValue && organizerId.Value > 0 && detail.Organizer?.Id != organizerId.Value)
+            throw new KeyNotFoundException($"Event '{eventId}' not found or access denied.");
+        return detail;
     }
 
     public async Task<EventDetailDto> CreateEventAsync(CreateAdminEventDto dto)

@@ -43,8 +43,8 @@ public interface IAdminService
     Task<bool> DeleteUserAsync(int id, bool isSuperAdmin = true);
 
     // --- Events CRUD ---
-    Task<PagedResult<EventSummaryDto>> GetEventsAsync(int pageNumber = 1, int pageSize = 10);
-    Task<EventDetailDto> GetEventByIdAsync(int eventId);
+    Task<PagedResult<EventSummaryDto>> GetEventsAsync(int pageNumber = 1, int pageSize = 10, int? organizerId = null);
+    Task<EventDetailDto> GetEventByIdAsync(int eventId, int? organizerId = null);
     Task<EventDetailDto> CreateEventAsync(CreateAdminEventDto dto);
     Task<EventDetailDto> UpdateEventAsync(int id, UpdateAdminEventDto dto, int? organizerId = null);
     Task<bool> DeleteEventAsync(int id, int? organizerId = null);

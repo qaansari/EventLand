@@ -332,6 +332,8 @@ export default function App() {
             role: userRole,
             rawRole: rawRole,
             roleName: rawRole,
+            organizerId: verifiedUser.organizerId ?? prev?.organizerId ?? null,
+            organizerName: verifiedUser.organizerName ?? prev?.organizerName ?? null,
             imageUrl: verifiedUser.imageUrl || prev?.imageUrl || null,
             token: token
           }));

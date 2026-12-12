@@ -27,7 +27,7 @@ export type CheckoutEvent =
   | { type: 'INITIATE_DONE'; response?: any }
   | { type: 'SYNC_EXPIRY'; secondsRemaining: number }
   | { type: 'START_REDIRECT'; payload: { booking: any; paymentUrl: string; voucher?: string; payproResponse?: any } }
-  | { type: 'VOUCHER_ISSUED'; payload: { booking: any; voucher: string; expiresAt?: string; payproResponse?: any } }
+  | { type: 'VOUCHER_ISSUED'; payload: { booking: any; voucher: string; paymentUrl?: string; expiresAt?: string; payproResponse?: any } }
   | { type: 'STATUS_CHECK_START' }
   | { type: 'STATUS_CHECKED'; status: 'paid' | 'pending' | 'failed'; message?: string }
   | { type: 'TICK' }
@@ -80,7 +80,7 @@ export function checkoutReducer(state: CheckoutContext, event: CheckoutEvent): C
       return { ...state, secondsRemaining: Math.max(0, event.secondsRemaining) };
 
     case 'START_REDIRECT':
-      if (state.state === 'payment_method') {
+      if (state.state === 'buyer_info' || state.state === 'payment_method') {
         return {
           ...state,
           state: 'redirecting',
@@ -95,13 +95,14 @@ export function checkoutReducer(state: CheckoutContext, event: CheckoutEvent): C
       return state;
 
     case 'VOUCHER_ISSUED':
-      if (state.state === 'payment_method' || state.state === 'redirecting') {
+      if (state.state === 'buyer_info' || state.state === 'payment_method' || state.state === 'redirecting') {
         const exp = event.payload.expiresAt ?? state.expiresAt;
         return {
           ...state,
           state: 'voucher_pending',
           booking: event.payload.booking,
           voucherCode: event.payload.voucher,
+          paymentUrl: event.payload.paymentUrl ?? state.paymentUrl,
           payproResponse: event.payload.payproResponse ?? state.payproResponse,
           isInitiating: false,
           expiresAt: exp,

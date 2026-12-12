@@ -227,6 +227,27 @@ public class PayProClient : IPayProClient, IDisposable
         return response;
     }
 
+    private static DateTimeOffset GetPakistanTime(DateTimeOffset utcTime)
+    {
+        try
+        {
+            var tz = TimeZoneInfo.FindSystemTimeZoneById("Asia/Karachi");
+            return TimeZoneInfo.ConvertTime(utcTime, tz);
+        }
+        catch (TimeZoneNotFoundException)
+        {
+            try
+            {
+                var tz = TimeZoneInfo.FindSystemTimeZoneById("Pakistan Standard Time");
+                return TimeZoneInfo.ConvertTime(utcTime, tz);
+            }
+            catch (TimeZoneNotFoundException)
+            {
+                return utcTime.ToOffset(TimeSpan.FromHours(5));
+            }
+        }
+    }
+
     private static string CleanPakistaniPhone(string? phone)
     {
         if (string.IsNullOrWhiteSpace(phone)) return string.Empty;
@@ -269,8 +290,14 @@ public class PayProClient : IPayProClient, IDisposable
         var baseUrl = opts.GetNormalizedBaseUrl();
         var orderUrl = $"{baseUrl}/v2/ppro/co";
 
-        var issueDateStr = DateTime.UtcNow.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
-        var dueDateStr = (dueDate?.UtcDateTime ?? DateTime.UtcNow.AddMinutes(30)).ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
+        var pktNow = GetPakistanTime(DateTimeOffset.UtcNow);
+        var pktDue = dueDate.HasValue ? GetPakistanTime(dueDate.Value) : pktNow.AddMinutes(30);
+        if (pktDue.Date < pktNow.Date)
+        {
+            pktDue = pktNow;
+        }
+        var issueDateStr = pktNow.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
+        var dueDateStr = pktDue.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
 
         // Exact V2 Request Structure: Array of 2 JSON objects
         var payload = new object[]
@@ -323,10 +350,13 @@ public class PayProClient : IPayProClient, IDisposable
             }
 
             var contentString = await response.Content.ReadAsStringAsync(cancellationToken);
+            var contentType = response.Content.Headers.ContentType?.MediaType ?? "unknown";
 
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogWarning("PayPro V2 create order failed with HTTP {StatusCode} for {OrderNumber}.", (int)response.StatusCode, orderNumber);
+                var snippet = contentString.Length > 200 ? contentString[..200] : contentString;
+                _logger.LogWarning("PayPro V2 create order failed with HTTP {StatusCode} ({ContentType}) for {OrderNumber}: {Snippet}",
+                    (int)response.StatusCode, contentType, orderNumber, snippet);
                 return new PayProCreateOrderResult(
                     IsSuccess: false,
                     Status: "HTTP_ERROR",

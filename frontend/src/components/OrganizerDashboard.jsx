@@ -1,27 +1,15 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Building2,
-  PlusCircle,
   Ticket,
   TrendingUp,
-  QrCode,
-  DollarSign,
-  CheckCircle,
   Calendar,
-  MapPin,
   Users,
   Download,
-  ScanLine,
-  AlertCircle,
   FileSpreadsheet,
-  Tag,
-  Percent,
   Search,
-  Filter,
-  Check,
-  X,
-  Clock,
-  RefreshCw
+  RefreshCw,
+  Eye
 } from 'lucide-react';
 import { useToast } from '../context/ToastContext';
 import SearchableSelect from './SearchableSelect';
@@ -34,212 +22,86 @@ const isPaidConfirmedBooking = (b) => {
   return (pay === 'paid' || b?.paymentStatus === 1) && st === 'confirmed';
 };
 
-export default function OrganizerDashboard({ events, onNavigateToCreate, onSelectEvent, currentUser = null }) {
-  const { showSuccess, showError, showInfo } = useToast();
-  const [activeTab, setActiveTab] = useState('my-events'); // 'my-events', 'promos', 'roster', 'scanner', 'payouts'
+export default function OrganizerDashboard({ events = [], onSelectEvent, currentUser = null }) {
+  const { showSuccess, showError } = useToast();
+  const [activeTab, setActiveTab] = useState('my-events'); // 'my-events' | 'orders' | 'roster'
 
-  // Fetch real paid & confirmed bookings for organizer/admin roles
+  // Scoped organizer events + paid & confirmed bookings fetched directly from backend
+  const [fetchedEvents, setFetchedEvents] = useState([]);
+  const [hasBackendEvents, setHasBackendEvents] = useState(false);
   const [bookings, setBookings] = useState([]);
-  const [loadingBookings, setLoadingBookings] = useState(false);
+  const [loadingData, setLoadingData] = useState(false);
 
-  const fetchOrganizerBookings = async () => {
+  const fetchOrganizerData = useCallback(async () => {
     if (!currentUser || (currentUser.role !== 'organizer' && currentUser.role !== 'admin')) return;
-    setLoadingBookings(true);
+    setLoadingData(true);
     try {
-      const res = await adminApi.bookings.getAll(1, 100, null, null, { paidOnly: true });
-      const items = res.items || res || [];
-      setBookings(items.filter(isPaidConfirmedBooking));
+      const [eventsRes, bookingsRes] = await Promise.all([
+        adminApi.events.getAll(1, 100).catch(() => null),
+        adminApi.bookings.getAll(1, 100, null, null, { paidOnly: true }).catch(() => null)
+      ]);
+
+      const loadedEvents = eventsRes?.items || (Array.isArray(eventsRes) ? eventsRes : null);
+      if (loadedEvents) {
+        setFetchedEvents(loadedEvents);
+        setHasBackendEvents(true);
+      } else {
+        setHasBackendEvents(false);
+      }
+
+      const loadedBookings = bookingsRes?.items || (Array.isArray(bookingsRes) ? bookingsRes : []);
+      setBookings(loadedBookings.filter(isPaidConfirmedBooking));
     } catch (err) {
-      console.warn('Could not load organizer bookings from backend:', err);
+      console.warn('Could not load organizer portal data:', err);
+      setHasBackendEvents(false);
       setBookings([]);
     } finally {
-      setLoadingBookings(false);
+      setLoadingData(false);
     }
-  };
-
-  useEffect(() => {
-    fetchOrganizerBookings();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser]);
 
-  // --- PROMO CODE MANAGER STATE ---
-  const [promoCodes, setPromoCodes] = useState([
-    { id: 1, code: 'EARLYBIRD15', type: 'percentage', value: 15, maxUses: 200, currentUses: 142, expiry: '2026-12-31', active: true },
-    { id: 2, code: 'STUDENT500', type: 'fixed', value: 500, maxUses: 100, currentUses: 88, expiry: '2026-11-15', active: true },
-    { id: 3, code: 'VIPCONCERT', type: 'percentage', value: 20, maxUses: 50, currentUses: 50, expiry: '2026-09-30', active: false }
-  ]);
-  const [showCreatePromoModal, setShowCreatePromoModal] = useState(false);
-  const [isCreatingPromo, setIsCreatingPromo] = useState(false);
-  const [newPromoForm, setNewPromoForm] = useState({
-    code: '',
-    type: 'percentage',
-    value: 10,
-    maxUses: 100,
-    expiry: '2027-01-31'
-  });
+  useEffect(() => {
+    fetchOrganizerData();
+  }, [fetchOrganizerData]);
 
-  const handleCreatePromoCode = async (e) => {
-    e.preventDefault();
-    if (!newPromoForm.code.trim()) return;
-    setIsCreatingPromo(true);
-    try {
-      await new Promise((res) => setTimeout(res, 600));
-      const newPromo = {
-        id: Date.now(),
-        code: newPromoForm.code.toUpperCase().trim(),
-        type: newPromoForm.type,
-        value: Number(newPromoForm.value),
-        maxUses: Number(newPromoForm.maxUses),
-        currentUses: 0,
-        expiry: newPromoForm.expiry,
-        active: true
-      };
-      setPromoCodes([newPromo, ...promoCodes]);
-      setShowCreatePromoModal(false);
-      setNewPromoForm({ code: '', type: 'percentage', value: 10, maxUses: 100, expiry: '2027-01-31' });
-      showSuccess('Promo Code Created 🎟️', `Discount code "${newPromo.code}" is now active!`);
-    } finally {
-      setIsCreatingPromo(false);
-    }
-  };
-
-  const handleTogglePromoStatus = (id) => {
-    setPromoCodes(promoCodes.map(p => p.id === id ? { ...p, active: !p.active } : p));
-    showInfo('Status Updated', 'Promo code status toggled.');
-  };
-
-  // --- ATTENDEE ROSTER STATE (Paid & Confirmed Tickets Only) ---
-  const [rosterEventFilter, setRosterEventFilter] = useState('All Events');
-  const [rosterSearch, setRosterSearch] = useState('');
-
-  const rosterData = useMemo(() => {
-    return bookings
-      .filter(isPaidConfirmedBooking)
-      .map(b => ({
-        id: b.bookingRef || `EVL-${b.id}`,
-        name: b.customerName || 'Anonymous Attendee',
-        email: b.customerEmail || '—',
-        phone: b.customerPhone || '—',
-        cnic: b.customerCnic || '—',
-        event: b.eventTitle || '—',
-        tier: b.ticketTierName || `${b.quantity}x Tickets`,
-        seat: b.selectedSeats && b.selectedSeats.length > 0
-          ? b.selectedSeats.map(s => s.seatLabel || `R${s.seatRow}C${s.seatCol}`).join(', ')
-          : 'General Admission',
-        status: b.isCheckedIn ? 'Checked-in' : 'Not Checked-in',
-        checkedInAt: b.checkedInAt
-          ? new Date(b.checkedInAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-          : '—'
-      }));
-  }, [bookings]);
-
-  const filteredRoster = rosterData.filter(item => {
-    const matchesEvent = rosterEventFilter === 'All Events' || item.event === rosterEventFilter;
-    const q = rosterSearch.toLowerCase();
-    const matchesQuery = !q || item.name.toLowerCase().includes(q) || item.email.toLowerCase().includes(q) || item.id.toLowerCase().includes(q) || (item.cnic && item.cnic.includes(q));
-    return matchesEvent && matchesQuery;
-  });
-
-  const handleExportCSV = (eventName = 'All_Events') => {
-    if (filteredRoster.length === 0) {
-      showError('Export Empty', 'No paid attendees found for the selected filter.');
-      return;
-    }
-    const headers = ['Ticket ID', 'Attendee Name', 'Email', 'Phone', 'CNIC', 'Event', 'Tier', 'Seat', 'Check-In Status', 'Check-In Time'];
-    const rows = filteredRoster.map(r => [r.id, r.name, r.email, r.phone, r.cnic, r.event, r.tier, r.seat, r.status, r.checkedInAt]);
-    downloadCsvFile(`EventLand_Paid_Roster_${eventName}_${Date.now()}.csv`, headers, rows);
-    showSuccess('Manifest Exported (CSV) 📥', `Exported ${filteredRoster.length} paid attendee(s).`);
-  };
-
-  // --- SCANNER SIMULATOR STATE ---
-  const [scanTicketInput, setScanTicketInput] = useState('');
-  const [scanResult, setScanResult] = useState(null);
-  const [recentScans, setRecentScans] = useState([
-    { ticketId: 'EVL-100001', name: 'Qamar Ansari', status: 'APPROVED', time: 'Just now' },
-    { ticketId: 'EVL-100003', name: 'Tariq Mehmood', status: 'APPROVED', time: '5m ago' }
-  ]);
-
-  const handleScanTicket = (e) => {
-    e.preventDefault();
-    if (!scanTicketInput.trim()) return;
-
-    if (scanTicketInput.toUpperCase().includes('FAIL') || scanTicketInput.length < 4) {
-      setScanResult({ valid: false, message: '❌ INVALID / EXPIRED PASS - Pass reference not found!' });
-      showError('Invalid Ticket ❌', 'Ticket pass reference invalid or expired.');
-    } else {
-      const ticketRef = scanTicketInput.trim().toUpperCase();
-      const match = rosterData.find(r => r.id.toUpperCase() === ticketRef);
-      if (!match) {
-        setScanResult({ valid: false, message: '❌ INVALID / UNPAID PASS - Paid ticket reference not found!' });
-        showError('Invalid Ticket ❌', `Paid ticket #${ticketRef} not found.`);
-        return;
-      }
-      setScanResult({
-        valid: true,
-        ticketId: match.id,
-        attendee: match.name,
-        eventTitle: match.event,
-        tier: match.tier,
-        seats: match.seat,
-        status: 'ENTRY VERIFIED & CHECKED-IN'
-      });
-      setRecentScans([{ ticketId: match.id, name: match.name, status: 'APPROVED', time: 'Just now' }, ...recentScans]);
-      showSuccess('Pass Verified ✅', `Ticket #${ticketRef} verified for ${match.name}.`);
-    }
-  };
-
-  // --- PAYOUT LEDGER STATE ---
-  const [payoutForm, setPayoutForm] = useState({
-    amount: '450000',
-    method: 'Bank Transfer',
-    accountDetails: 'Meezan Bank - IBAN PK36MEZN00010299887711'
-  });
-  const [payoutSubmitted, setPayoutSubmitted] = useState(false);
-  const [payoutLedger] = useState([
-    { id: 'PAY-8801', date: '2026-08-15', amount: 850000, method: 'Direct Bank Transfer (HBL)', status: 'Completed', reference: 'TRX-99887766' },
-    { id: 'PAY-8802', date: '2026-07-28', amount: 620000, method: 'JazzCash Corporate', status: 'Completed', reference: 'TRX-44332211' }
-  ]);
-
-  const handleRequestPayoutSubmit = (e) => {
-    e.preventDefault();
-    setPayoutSubmitted(true);
-    setTimeout(() => {
-      setPayoutSubmitted(false);
-      showSuccess(
-        'Payout Request Submitted 💳',
-        `Request for PKR ${Number(payoutForm.amount).toLocaleString()} via ${payoutForm.method} submitted. Processing within 24h.`
-      );
-    }, 1200);
-  };
-
-  // Scoped organizer events (strictly to this organizer user)
+  // Scoped organizer events: trust backend-scoped /api/admin/events directly when available,
+  // and only fall back to client-side filtering of the public events prop if the backend call failed.
   const organizerEvents = useMemo(() => {
     if (!currentUser) return [];
+    if (hasBackendEvents) return fetchedEvents;
     if (currentUser.role === 'admin') return events;
 
-    const userEmail = (currentUser.email || '').toLowerCase();
-    const userOrgName = (currentUser.companyName || currentUser.fullName || currentUser.name || '').toLowerCase();
-    const userOrgId = currentUser.organizerId;
+    const userEmail = (currentUser.email || '').toLowerCase().trim();
+    const candidateNames = [
+      currentUser.organizerName,
+      currentUser.companyName,
+      currentUser.fullName,
+      currentUser.name
+    ]
+      .filter(Boolean)
+      .map(n => n.toLowerCase().trim());
+    const userOrgId = currentUser.organizerId ? Number(currentUser.organizerId) : null;
 
-    const filtered = events.filter(ev => {
-      if (userOrgId && (ev.organizerId === userOrgId || ev.organizer?.id === userOrgId)) return true;
-      if (ev.organizerEmail && ev.organizerEmail.toLowerCase() === userEmail) return true;
-      const orgName = typeof ev.organizer === 'object' ? (ev.organizer?.name || '') : (ev.organizer || '');
-      if (orgName && orgName.toLowerCase() === userOrgName) return true;
-      if (ev.createdBy && ev.createdBy.toLowerCase() === userEmail) return true;
+    return events.filter(ev => {
+      const evOrgId = ev.organizerId ?? ev.organizer?.id ?? null;
+      if (userOrgId && evOrgId && Number(evOrgId) === userOrgId) return true;
+      if (ev.organizerEmail && userEmail && ev.organizerEmail.toLowerCase().trim() === userEmail) return true;
+      const orgName = (
+        ev.organizerName ||
+        (typeof ev.organizer === 'object' ? ev.organizer?.name : ev.organizer) ||
+        ''
+      ).toLowerCase().trim();
+      if (orgName && candidateNames.includes(orgName)) return true;
+      if (ev.createdBy && userEmail && ev.createdBy.toLowerCase().trim() === userEmail) return true;
       return false;
     });
+  }, [hasBackendEvents, fetchedEvents, events, currentUser]);
 
-    return filtered;
-  }, [events, currentUser]);
-
-  // Cascading Filter Bar State (Default: 'All Events' and 'All Shows' to load all data by default)
+  // Cascading Filter Bar State
   const [selectedEventId, setSelectedEventId] = useState('All Events');
   const [selectedShowSlot, setSelectedShowSlot] = useState('All Shows');
-  const [selectedStatus, setSelectedStatus] = useState('All Statuses');
   const [orderSearchQuery, setOrderSearchQuery] = useState('');
 
-  // Selected event object and its dynamic show slots
   const currentSelectedEvent = useMemo(() => {
     if (selectedEventId === 'All Events') return null;
     return organizerEvents.find(e => String(e.id) === String(selectedEventId) || e.title === selectedEventId);
@@ -252,13 +114,14 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
 
   const handleEventFilterChange = (newEv) => {
     setSelectedEventId(newEv);
-    setSelectedShowSlot('All Shows'); // Automatically reset show slot cascading dropdown on event change
+    setSelectedShowSlot('All Shows');
   };
 
   // Scope bookings strictly to Paid & Confirmed tickets for organizer's events
   const organizerBookings = useMemo(() => {
     const paidBookings = bookings.filter(isPaidConfirmedBooking);
     if (!currentUser || currentUser.role === 'admin') return paidBookings;
+    if (organizerEvents.length === 0) return paidBookings;
     const orgEventIds = new Set(organizerEvents.map(e => String(e.id)));
     const orgEventTitles = new Set(organizerEvents.map(e => (e.title || '').toLowerCase()));
     return paidBookings.filter(b =>
@@ -267,35 +130,40 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
     );
   }, [bookings, organizerEvents, currentUser]);
 
-  // Filtered orders reactive to Event, Show Slot, Status, and Search query
+  // Per-event paid stats for My Events cards
+  const statsByEventId = useMemo(() => {
+    const map = new Map();
+    for (const b of organizerBookings) {
+      const key = String(b.eventId);
+      const prev = map.get(key) || { orders: 0, tickets: 0, revenue: 0 };
+      const sub = Number(b.subtotalAmount);
+      const amount = sub > 0 ? sub : (Number(b.totalAmount) || 0);
+      map.set(key, {
+        orders: prev.orders + 1,
+        tickets: prev.tickets + (Number(b.quantity) || 1),
+        revenue: prev.revenue + amount
+      });
+    }
+    return map;
+  }, [organizerBookings]);
+
+  // Filtered orders reactive to Event, Show Slot, and Search query
   const filteredOrders = useMemo(() => {
     return organizerBookings.filter(b => {
-      // 1. Event filter
       if (selectedEventId !== 'All Events') {
-        const matchEv = String(b.eventId) === String(selectedEventId) || 
-                        b.eventTitle === selectedEventId || 
-                        (currentSelectedEvent && (b.eventTitle === currentSelectedEvent.title || String(b.eventId) === String(currentSelectedEvent.id)));
+        const matchEv = String(b.eventId) === String(selectedEventId) ||
+          b.eventTitle === selectedEventId ||
+          (currentSelectedEvent && (b.eventTitle === currentSelectedEvent.title || String(b.eventId) === String(currentSelectedEvent.id)));
         if (!matchEv) return false;
       }
 
-      // 2. Cascading Show Slot filter
       if (selectedShowSlot !== 'All Shows') {
-        const matchShow = String(b.eventShowId) === String(selectedShowSlot) || 
-                          b.showTitle === selectedShowSlot ||
-                          (b.showTitle && selectedShowSlot.includes(b.showTitle));
+        const matchShow = String(b.eventShowId) === String(selectedShowSlot) ||
+          b.showTitle === selectedShowSlot ||
+          (b.showTitle && selectedShowSlot.includes(b.showTitle));
         if (!matchShow) return false;
       }
 
-      // 3. Status filter
-      if (selectedStatus !== 'All Statuses') {
-        const isPaid = b.paymentStatus === 'Paid' || b.paymentStatus === 'PAID' || b.paymentStatus === 1 || b.status === 'Confirmed';
-        if (selectedStatus === 'Paid' && !isPaid) return false;
-        if (selectedStatus === 'Pending' && isPaid) return false;
-        if (selectedStatus === 'Confirmed' && b.status !== 'Confirmed') return false;
-        if (selectedStatus === 'Cancelled' && b.status !== 'Cancelled') return false;
-      }
-
-      // 4. Search query
       if (orderSearchQuery.trim()) {
         const q = orderSearchQuery.toLowerCase();
         const matchRef = (b.bookingRef || `EVL-${b.id}`).toLowerCase().includes(q);
@@ -306,9 +174,9 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
 
       return true;
     });
-  }, [organizerBookings, selectedEventId, selectedShowSlot, selectedStatus, orderSearchQuery, currentSelectedEvent]);
+  }, [organizerBookings, selectedEventId, selectedShowSlot, orderSearchQuery, currentSelectedEvent]);
 
-  // Dynamic live KPI calculations across Paid & Confirmed tickets only
+  // Read-only KPI totals across Paid & Confirmed tickets only
   const totalOrdersPlaced = filteredOrders.length;
   const totalTicketsSold = filteredOrders.reduce((sum, b) => sum + (Number(b.quantity) || 1), 0);
   const grossTicketRevenue = filteredOrders.reduce((sum, b) => {
@@ -317,27 +185,60 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
   }, 0);
   const totalRevenue = filteredOrders.reduce((sum, b) => sum + (Number(b.totalAmount) || 0), 0);
 
-  // Export Paid & Confirmed Tickets to CSV/Excel-safe format (server-backed with client fallback)
-  const handleExportOrders = async () => {
-    const cleanEvName = selectedEventId !== 'All Events'
-      ? (currentSelectedEvent?.title || 'Event').replace(/[^a-zA-Z0-9]/g, '_')
+  // Read-only Attendee Roster (Paid & Confirmed Tickets Only)
+  const [rosterEventFilter, setRosterEventFilter] = useState('All Events');
+  const [rosterSearch, setRosterSearch] = useState('');
+
+  const rosterData = useMemo(() => {
+    return organizerBookings.map(b => ({
+      id: b.bookingRef || `EVL-${b.id}`,
+      name: b.customerName || 'Anonymous Attendee',
+      email: b.customerEmail || '—',
+      phone: b.customerPhone || '—',
+      event: b.eventTitle || '—',
+      tier: b.ticketTierName || `${b.quantity}x Tickets`,
+      seat: b.selectedSeats && b.selectedSeats.length > 0
+        ? b.selectedSeats.map(s => s.seatLabel || `R${s.seatRow}C${s.seatCol}`).join(', ')
+        : 'General Admission',
+      status: b.isCheckedIn ? 'Checked-in' : 'Not Checked-in',
+      checkedInAt: b.checkedInAt
+        ? new Date(b.checkedInAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        : '—'
+    }));
+  }, [organizerBookings]);
+
+  const filteredRoster = rosterData.filter(item => {
+    const matchesEvent = rosterEventFilter === 'All Events' || item.event === rosterEventFilter;
+    const q = rosterSearch.toLowerCase();
+    const matchesQuery = !q || item.name.toLowerCase().includes(q) || item.email.toLowerCase().includes(q) || item.id.toLowerCase().includes(q);
+    return matchesEvent && matchesQuery;
+  });
+
+  // Export Paid & Confirmed Tickets (only callable when orders exist)
+  const handleExportOrders = async (overrideEvent = null) => {
+    const targetEvent = overrideEvent || currentSelectedEvent;
+    const rowsToExport = overrideEvent
+      ? organizerBookings.filter(b => String(b.eventId) === String(overrideEvent.id) || b.eventTitle === overrideEvent.title)
+      : filteredOrders;
+
+    if (rowsToExport.length === 0) {
+      showError('Export Empty', 'No paid orders found for the selected filter.');
+      return;
+    }
+
+    const cleanEvName = targetEvent
+      ? (targetEvent.title || 'Event').replace(/[^a-zA-Z0-9]/g, '_')
       : 'All_Events';
 
     try {
       const blob = await adminApi.bookings.exportCsv({
-        eventId: currentSelectedEvent?.id || null,
-        search: orderSearchQuery.trim() || null,
+        eventId: targetEvent?.id || null,
+        search: overrideEvent ? null : (orderSearchQuery.trim() || null),
         paidOnly: true
       });
       triggerBlobDownload(blob, `Organizer_Paid_Tickets_${cleanEvName}_${Date.now()}.csv`);
       showSuccess('Paid Tickets Exported (CSV) 📥', 'Exported verified Paid & Confirmed tickets.');
-      return;
     } catch {
-      if (filteredOrders.length === 0) {
-        showError('Export Empty', 'No paid orders found for the selected Event & Show filter.');
-        return;
-      }
-
       const headers = [
         'Booking Ref', 'Customer Name', 'Customer Email', 'Customer Phone',
         'Event Title', 'Show Slot', 'Ticket Tier', 'Seat Numbers',
@@ -345,7 +246,7 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
         'Status', 'Payment Status', 'Payment Method', 'Booking Date'
       ];
 
-      const rows = filteredOrders.map(b => [
+      const rows = rowsToExport.map(b => [
         b.bookingRef || `EVL-${b.id}`,
         b.customerName || '',
         b.customerEmail || '',
@@ -355,7 +256,7 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
         b.tierName || b.ticketTierName || '',
         (b.selectedSeats && b.selectedSeats.length > 0
           ? b.selectedSeats.map(s => s.seatLabel).join('; ')
-          : (b.seatNumbers || 'General Admission')),
+          : 'General Admission'),
         b.quantity || 1,
         Number(b.subtotalAmount) > 0 ? b.subtotalAmount : (b.totalAmount || 0),
         b.totalAmount || 0,
@@ -366,13 +267,24 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
       ]);
 
       downloadCsvFile(`Organizer_Paid_Tickets_${cleanEvName}_${Date.now()}.csv`, headers, rows);
-      showSuccess('Paid Tickets Exported (CSV) 📥', `Successfully exported ${filteredOrders.length} paid ticket order(s).`);
+      showSuccess('Paid Tickets Exported (CSV) 📥', `Successfully exported ${rowsToExport.length} paid ticket order(s).`);
     }
+  };
+
+  const handleExportRosterCSV = () => {
+    if (filteredRoster.length === 0) {
+      showError('Export Empty', 'No paid attendees found for the selected filter.');
+      return;
+    }
+    const headers = ['Ticket ID', 'Attendee Name', 'Email', 'Phone', 'Event', 'Tier', 'Seat', 'Check-In Status', 'Check-In Time'];
+    const rows = filteredRoster.map(r => [r.id, r.name, r.email, r.phone, r.event, r.tier, r.seat, r.status, r.checkedInAt]);
+    downloadCsvFile(`EventLand_Paid_Roster_${Date.now()}.csv`, headers, rows);
+    showSuccess('Manifest Exported (CSV) 📥', `Exported ${filteredRoster.length} paid attendee(s).`);
   };
 
   return (
     <div className="container" style={{ padding: '2rem 1.5rem', minHeight: '80vh' }}>
-      {/* Top Header */}
+      {/* Top Header (Read-Only Portal) */}
       <div style={{
         display: 'flex',
         justifyContent: 'space-between',
@@ -395,7 +307,7 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
             fontWeight: 800,
             marginBottom: '0.5rem'
           }}>
-            <Building2 size={14} /> OFFICIAL ORGANIZER PORTAL & COMMAND CENTER
+            <Building2 size={14} /> ORGANIZER REPORTING PORTAL (READ-ONLY)
           </div>
           <h1 style={{
             fontFamily: 'var(--font-display)',
@@ -407,16 +319,18 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
             Organizer Dashboard
           </h1>
           <p style={{ color: '#94a3b8', fontSize: '0.92rem' }}>
-            Manage live events, filter sales by event and show slots, generate promo codes, export orders in CSV/Excel, and scan passes.
+            View your assigned events, verified paid ticket orders, ticket counts, and revenue summaries.
           </p>
         </div>
 
         <button
-          onClick={onNavigateToCreate}
-          className="btn btn-primary"
-          style={{ padding: '0.75rem 1.4rem' }}
+          onClick={fetchOrganizerData}
+          disabled={loadingData}
+          className="btn btn-secondary"
+          style={{ padding: '0.65rem 1.15rem', display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}
         >
-          <PlusCircle size={18} /> Create & Host New Event
+          <RefreshCw size={16} className={loadingData ? 'animate-spin' : ''} />
+          {loadingData ? 'Refreshing...' : 'Refresh Data'}
         </button>
       </div>
 
@@ -433,7 +347,6 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
         alignItems: 'end',
         backdropFilter: 'blur(16px)'
       }}>
-        {/* Event Filter (Defaults to All Events) */}
         <div>
           <label style={{ display: 'block', fontSize: '0.75rem', color: '#94a3b8', marginBottom: '0.35rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
             Filter by Event
@@ -446,7 +359,6 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
           />
         </div>
 
-        {/* Show Slot Cascading Dropdown */}
         <div>
           <label style={{ display: 'block', fontSize: '0.75rem', color: '#94a3b8', marginBottom: '0.35rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
             Filter by Show Slot {currentSelectedEvent ? `(${availableShows.length})` : ''}
@@ -460,23 +372,9 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
           />
         </div>
 
-        {/* Payment Status Filter */}
         <div>
           <label style={{ display: 'block', fontSize: '0.75rem', color: '#94a3b8', marginBottom: '0.35rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            Payment Status
-          </label>
-          <SearchableSelect
-            value={selectedStatus}
-            onChange={(e) => setSelectedStatus(e.target.value)}
-            options={['All Statuses', 'Paid', 'Pending', 'Confirmed', 'Cancelled']}
-            placeholder="All Statuses"
-          />
-        </div>
-
-        {/* Search Input */}
-        <div>
-          <label style={{ display: 'block', fontSize: '0.75rem', color: '#94a3b8', marginBottom: '0.35rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            Search Orders
+            Search Paid Orders
           </label>
           <div style={{ position: 'relative' }}>
             <Search size={15} color="#94a3b8" style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)' }} />
@@ -499,26 +397,19 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
           </div>
         </div>
 
-        {/* Refresh & Export Paid Orders */}
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
-          <button
-            onClick={fetchOrganizerBookings}
-            disabled={loadingBookings}
-            className="btn btn-secondary"
-            style={{ fontSize: '0.82rem', padding: '0.58rem 0.75rem', borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem' }}
-            title="Refresh paid ticket orders"
-          >
-            <RefreshCw size={14} className={loadingBookings ? 'animate-spin' : ''} />
-          </button>
-          <button
-            onClick={handleExportOrders}
-            className="btn btn-primary"
-            style={{ flex: 1, fontSize: '0.82rem', padding: '0.58rem 0.75rem', borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem' }}
-            title="Export verified paid tickets to Excel-safe CSV"
-          >
-            <Download size={14} /> Export Paid CSV / Excel
-          </button>
-        </div>
+        {/* Export button visible ONLY when paid orders exist */}
+        {filteredOrders.length > 0 && (
+          <div>
+            <button
+              onClick={() => handleExportOrders()}
+              className="btn btn-primary"
+              style={{ width: '100%', fontSize: '0.84rem', padding: '0.58rem 0.85rem', borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem' }}
+              title="Export verified paid tickets to Excel-safe CSV"
+            >
+              <Download size={14} /> Export Paid CSV / Excel
+            </button>
+          </div>
+        )}
       </div>
 
       {/* --- DYNAMIC LIVE KPI CARDS GRID --- */}
@@ -528,11 +419,10 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
         gap: '1.25rem',
         marginBottom: '2rem'
       }}>
-        {/* KPI 1: TOTAL ORDERS PLACED */}
         <div className="glass-card" style={{ padding: '1.4rem', borderLeft: '4px solid #3b82f6' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
             <span style={{ fontSize: '0.75rem', color: '#94a3b8', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-              TOTAL ORDERS PLACED
+              PAID ORDERS
             </span>
             <div style={{ backgroundColor: 'rgba(59, 130, 246, 0.2)', padding: '0.4rem', borderRadius: '8px' }}>
               <FileSpreadsheet size={18} color="#60a5fa" />
@@ -542,15 +432,14 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
             {totalOrdersPlaced.toLocaleString()}
           </h2>
           <span style={{ fontSize: '0.78rem', color: '#60a5fa', fontWeight: 600 }}>
-            {selectedEventId === 'All Events' ? 'Across all events' : selectedEventId}
+            {selectedEventId === 'All Events' ? 'Across all assigned events' : selectedEventId}
           </span>
         </div>
 
-        {/* KPI 2: TOTAL TICKETS SOLD */}
         <div className="glass-card" style={{ padding: '1.4rem', borderLeft: '4px solid #a855f7' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
             <span style={{ fontSize: '0.75rem', color: '#94a3b8', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-              TOTAL TICKETS SOLD
+              TICKETS SOLD
             </span>
             <div style={{ backgroundColor: 'rgba(168, 85, 247, 0.2)', padding: '0.4rem', borderRadius: '8px' }}>
               <Ticket size={18} color="#c084fc" />
@@ -560,15 +449,14 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
             {totalTicketsSold.toLocaleString()}
           </h2>
           <span style={{ fontSize: '0.78rem', color: '#c084fc', fontWeight: 600 }}>
-            {selectedShowSlot === 'All Shows' ? 'All show slots' : selectedShowSlot}
+            {selectedShowSlot === 'All Shows' ? 'Paid & confirmed passes' : selectedShowSlot}
           </span>
         </div>
 
-        {/* KPI 3: TOTAL REVENUE */}
         <div className="glass-card" style={{ padding: '1.4rem', borderLeft: '4px solid #10b981' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
             <span style={{ fontSize: '0.75rem', color: '#94a3b8', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-              TOTAL REVENUE
+              TICKET REVENUE
             </span>
             <div style={{ backgroundColor: 'rgba(16, 185, 129, 0.2)', padding: '0.4rem', borderRadius: '8px' }}>
               <TrendingUp size={18} color="#34d399" />
@@ -584,89 +472,159 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
           </span>
         </div>
 
-        {/* KPI 4: HOSTED SHOWS / ACTIVE EVENTS */}
         <div className="glass-card" style={{ padding: '1.4rem', borderLeft: '4px solid #f59e0b' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
             <span style={{ fontSize: '0.75rem', color: '#94a3b8', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-              ORGANIZER PORTFOLIO
+              ASSIGNED EVENTS
             </span>
             <div style={{ backgroundColor: 'rgba(245, 158, 11, 0.2)', padding: '0.4rem', borderRadius: '8px' }}>
               <Building2 size={18} color="#fbbf24" />
             </div>
           </div>
           <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '1.85rem', fontWeight: 900, color: '#fbbf24' }}>
-            {organizerEvents.length} Events
+            {organizerEvents.length} {organizerEvents.length === 1 ? 'Event' : 'Events'}
           </h2>
           <span style={{ fontSize: '0.78rem', color: '#94a3b8' }}>
-            {currentUser?.name || currentUser?.companyName || 'Verified Organizer'}
+            {currentUser?.organizerName || currentUser?.companyName || currentUser?.fullName || currentUser?.name || 'Organizer Account'}
           </span>
         </div>
       </div>
 
-      {/* Tabs Menu */}
+      {/* Read-Only Navigation Tabs */}
       <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.75rem', borderBottom: '1px solid rgba(255,255,255,0.08)', paddingBottom: '0.75rem', flexWrap: 'wrap' }}>
         <button
           onClick={() => setActiveTab('my-events')}
           className={`btn ${activeTab === 'my-events' ? 'btn-primary' : 'btn-secondary'}`}
           style={{ padding: '0.6rem 1.2rem', fontSize: '0.88rem' }}
         >
-          <Ticket size={16} /> My Events & Shows ({organizerEvents.length})
+          <Ticket size={16} /> My Events ({organizerEvents.length})
         </button>
         <button
           onClick={() => setActiveTab('orders')}
           className={`btn ${activeTab === 'orders' ? 'btn-primary' : 'btn-secondary'}`}
           style={{ padding: '0.6rem 1.2rem', fontSize: '0.88rem' }}
         >
-          <FileSpreadsheet size={16} /> Orders Log ({filteredOrders.length})
+          <FileSpreadsheet size={16} /> Paid Orders ({filteredOrders.length})
         </button>
         <button
           onClick={() => setActiveTab('roster')}
           className={`btn ${activeTab === 'roster' ? 'btn-primary' : 'btn-secondary'}`}
           style={{ padding: '0.6rem 1.2rem', fontSize: '0.88rem' }}
         >
-          <Users size={16} /> Attendee Roster
-        </button>
-        <button
-          onClick={() => setActiveTab('promos')}
-          className={`btn ${activeTab === 'promos' ? 'btn-primary' : 'btn-secondary'}`}
-          style={{ padding: '0.6rem 1.2rem', fontSize: '0.88rem' }}
-        >
-          <Tag size={16} /> Promo Codes Manager
-        </button>
-        <button
-          onClick={() => setActiveTab('scanner')}
-          className={`btn ${activeTab === 'scanner' ? 'btn-primary' : 'btn-secondary'}`}
-          style={{ padding: '0.6rem 1.2rem', fontSize: '0.88rem' }}
-        >
-          <ScanLine size={16} /> Gatekeeper QR Scanner
-        </button>
-        <button
-          onClick={() => setActiveTab('payouts')}
-          className={`btn ${activeTab === 'payouts' ? 'btn-primary' : 'btn-secondary'}`}
-          style={{ padding: '0.6rem 1.2rem', fontSize: '0.88rem' }}
-        >
-          <DollarSign size={16} /> Payout Ledger
+          <Users size={16} /> Attendee List ({filteredRoster.length})
         </button>
       </div>
 
-      {/* --- TAB: ORDERS LOG & BREAKDOWN --- */}
+      {/* --- TAB 1: MY EVENTS (READ-ONLY) --- */}
+      {activeTab === 'my-events' && (
+        organizerEvents.length === 0 ? (
+          <div className="glass-card" style={{ padding: '3rem', textAlign: 'center', color: '#94a3b8' }}>
+            <Ticket size={40} color="#0d9488" style={{ margin: '0 auto 0.75rem', opacity: 0.6 }} />
+            <div style={{ fontWeight: 700, color: '#fff', fontSize: '1.05rem', marginBottom: '0.35rem' }}>
+              No Events Assigned
+            </div>
+            <div>No events are currently linked to your organizer account.</div>
+          </div>
+        ) : (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '1.5rem' }}>
+            {organizerEvents.map((ev) => {
+              const evStats = statsByEventId.get(String(ev.id)) || { orders: 0, tickets: 0, revenue: 0 };
+              const dateLabel = ev.startDateUtc
+                ? new Date(ev.startDateUtc).toLocaleDateString('en-US', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
+                : (ev.date || 'Scheduled');
+
+              return (
+                <div key={ev.id} className="glass-card" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem' }}>
+                      <span className={`badge ${ev.status === 'Live' || ev.status === 'LIVE' ? 'badge-live' : 'badge-fast'}`}>
+                        {ev.status || 'Active'}
+                      </span>
+                      <span style={{ fontSize: '0.75rem', color: '#94a3b8', fontWeight: 600 }}>
+                        {ev.cityName || ev.city || 'Pakistan'}
+                      </span>
+                    </div>
+
+                    <h3 style={{ fontFamily: 'var(--font-display)', fontSize: '1.25rem', fontWeight: 800, color: '#fff', marginBottom: '0.4rem' }}>
+                      {ev.title}
+                    </h3>
+                    <div style={{ fontSize: '0.85rem', color: '#94a3b8', marginBottom: '1rem' }}>
+                      <Calendar size={14} color="#0d9488" style={{ display: 'inline', marginRight: '4px' }} />
+                      {dateLabel}
+                    </div>
+
+                    <div style={{ backgroundColor: 'rgba(0,0,0,0.3)', padding: '0.9rem', borderRadius: '10px', marginBottom: '1.25rem', display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.5rem', textAlign: 'center' }}>
+                      <div>
+                        <div style={{ fontSize: '0.7rem', color: '#94a3b8', textTransform: 'uppercase' }}>Orders</div>
+                        <div style={{ fontSize: '1rem', fontWeight: 800, color: '#60a5fa' }}>{evStats.orders}</div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: '0.7rem', color: '#94a3b8', textTransform: 'uppercase' }}>Tickets</div>
+                        <div style={{ fontSize: '1rem', fontWeight: 800, color: '#c084fc' }}>{evStats.tickets}</div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: '0.7rem', color: '#94a3b8', textTransform: 'uppercase' }}>Revenue</div>
+                        <div style={{ fontSize: '1rem', fontWeight: 800, color: '#34d399' }}>PKR {evStats.revenue.toLocaleString()}</div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '0.5rem' }}>
+                    <button
+                      onClick={() => {
+                        handleEventFilterChange(ev.title || String(ev.id));
+                        setActiveTab('orders');
+                      }}
+                      className="btn btn-secondary"
+                      style={{ flex: 1, fontSize: '0.82rem', padding: '0.5rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem' }}
+                    >
+                      <Eye size={14} /> View Orders
+                    </button>
+                    {onSelectEvent && (
+                      <button
+                        onClick={() => onSelectEvent(ev)}
+                        className="btn btn-secondary"
+                        style={{ flex: 1, fontSize: '0.82rem', padding: '0.5rem' }}
+                      >
+                        Event Page
+                      </button>
+                    )}
+                    {evStats.orders > 0 && (
+                      <button
+                        onClick={() => handleExportOrders(ev)}
+                        className="btn btn-primary"
+                        style={{ fontSize: '0.82rem', padding: '0.5rem 0.75rem' }}
+                        title="Export paid orders for this event"
+                      >
+                        <Download size={14} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
+      )}
+
+      {/* --- TAB 2: PAID ORDERS LOG (READ-ONLY) --- */}
       {activeTab === 'orders' && (
         <div className="glass-card" style={{ padding: '1.75rem', borderRadius: '16px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
             <div>
               <h3 style={{ fontSize: '1.25rem', fontWeight: 800, color: '#fff', marginBottom: '0.2rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <FileSpreadsheet size={20} color="#0d9488" /> Orders & Ticket Sales Log
+                <FileSpreadsheet size={20} color="#0d9488" /> Verified Paid Orders & Tickets
               </h3>
               <p style={{ fontSize: '0.85rem', color: '#94a3b8' }}>
-                Showing {filteredOrders.length} order(s) for {selectedEventId} {selectedShowSlot !== 'All Shows' ? `• ${selectedShowSlot}` : ''}.
+                Showing {filteredOrders.length} paid order(s) for {selectedEventId} {selectedShowSlot !== 'All Shows' ? `• ${selectedShowSlot}` : ''}.
               </p>
             </div>
 
-            <div style={{ display: 'flex', gap: '0.5rem' }}>
-              <button onClick={handleExportOrders} className="btn btn-primary" style={{ fontSize: '0.82rem', padding: '0.55rem 0.9rem' }}>
+            {filteredOrders.length > 0 && (
+              <button onClick={() => handleExportOrders()} className="btn btn-primary" style={{ fontSize: '0.82rem', padding: '0.55rem 0.9rem' }}>
                 <Download size={14} /> Export Paid CSV / Excel
               </button>
-            </div>
+            )}
           </div>
 
           <div className="mature-table-wrapper">
@@ -677,7 +635,7 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
                   <th style={{ padding: '1rem', color: '#94a3b8' }}>Customer</th>
                   <th style={{ padding: '1rem', color: '#94a3b8' }}>Event & Show Slot</th>
                   <th style={{ padding: '1rem', color: '#94a3b8' }}>Seats / Quantity</th>
-                  <th style={{ padding: '1rem', color: '#94a3b8' }}>Total Amount</th>
+                  <th style={{ padding: '1rem', color: '#94a3b8' }}>Ticket Revenue</th>
                   <th style={{ padding: '1rem', color: '#94a3b8' }}>Status</th>
                 </tr>
               </thead>
@@ -686,47 +644,52 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
                   <tr>
                     <td colSpan={6} style={{ padding: '3rem', textAlign: 'center', color: '#94a3b8' }}>
                       <Ticket size={36} color="#0d9488" style={{ margin: '0 auto 0.75rem', opacity: 0.5 }} />
-                      <div style={{ fontWeight: 700, color: '#fff', fontSize: '1rem', marginBottom: '0.35rem' }}>No Orders Found</div>
-                      <div>No customer orders match the current Event and Show slot filter.</div>
+                      <div style={{ fontWeight: 700, color: '#fff', fontSize: '1rem', marginBottom: '0.35rem' }}>No Paid Orders Found</div>
+                      <div>No verified paid orders match the current Event and Show slot filter.</div>
                     </td>
                   </tr>
                 ) : (
-                  filteredOrders.map(b => (
-                    <tr key={b.id || b.bookingRef} style={{ borderBottom: '1px solid rgba(255, 255, 255, 0.05)' }}>
-                      <td style={{ padding: '1rem', fontWeight: 800, color: '#2dd4bf' }}>
-                        {b.bookingRef || `EVL-${b.id}`}
-                      </td>
-                      <td style={{ padding: '1rem' }}>
-                        <div style={{ fontWeight: 700, color: '#fff' }}>{b.customerName || 'Anonymous Customer'}</div>
-                        <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>{b.customerEmail} {b.customerPhone ? `• ${b.customerPhone}` : ''}</div>
-                      </td>
-                      <td style={{ padding: '1rem' }}>
-                        <div style={{ color: '#f8fafc', fontWeight: 600 }}>{b.eventTitle}</div>
-                        <div style={{ fontSize: '0.75rem', color: '#2dd4bf' }}>{b.showTitle || b.showDate || 'Main Show Slot'}</div>
-                      </td>
-                      <td style={{ padding: '1rem' }}>
-                        <div style={{ color: '#fbbf24', fontWeight: 700 }}>{b.tierName || 'Standard Entry'}</div>
-                        <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
-                          {b.seats && Array.isArray(b.seats) ? b.seats.join(', ') : (b.seatNumbers || `${b.quantity || 1} Pass(es)`)}
-                        </div>
-                      </td>
-                      <td style={{ padding: '1rem', fontWeight: 800, color: '#34d399' }}>
-                        PKR {Number(b.totalAmount || (b.quantity || 1) * (b.unitPrice || 2000)).toLocaleString()}
-                      </td>
-                      <td style={{ padding: '1rem' }}>
-                        <span style={{
-                          padding: '0.25rem 0.65rem',
-                          borderRadius: '9999px',
-                          fontSize: '0.72rem',
-                          fontWeight: 800,
-                          backgroundColor: (b.paymentStatus === 'Paid' || b.paymentStatus === 'PAID' || b.status === 'Confirmed') ? 'rgba(52, 211, 153, 0.18)' : 'rgba(245, 158, 11, 0.18)',
-                          color: (b.paymentStatus === 'Paid' || b.paymentStatus === 'PAID' || b.status === 'Confirmed') ? '#34d399' : '#fbbf24'
-                        }}>
-                          {b.status || b.paymentStatus || 'Confirmed'}
-                        </span>
-                      </td>
-                    </tr>
-                  ))
+                  filteredOrders.map(b => {
+                    const ticketRevenue = Number(b.subtotalAmount) > 0 ? Number(b.subtotalAmount) : (Number(b.totalAmount) || 0);
+                    return (
+                      <tr key={b.id || b.bookingRef} style={{ borderBottom: '1px solid rgba(255, 255, 255, 0.05)' }}>
+                        <td style={{ padding: '1rem', fontWeight: 800, color: '#2dd4bf' }}>
+                          {b.bookingRef || `EVL-${b.id}`}
+                        </td>
+                        <td style={{ padding: '1rem' }}>
+                          <div style={{ fontWeight: 700, color: '#fff' }}>{b.customerName || 'Anonymous Customer'}</div>
+                          <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>{b.customerEmail} {b.customerPhone ? `• ${b.customerPhone}` : ''}</div>
+                        </td>
+                        <td style={{ padding: '1rem' }}>
+                          <div style={{ color: '#f8fafc', fontWeight: 600 }}>{b.eventTitle}</div>
+                          <div style={{ fontSize: '0.75rem', color: '#2dd4bf' }}>{b.showTitle || b.showDate || 'Main Show Slot'}</div>
+                        </td>
+                        <td style={{ padding: '1rem' }}>
+                          <div style={{ color: '#fbbf24', fontWeight: 700 }}>{b.ticketTierName || b.tierName || 'Standard Entry'}</div>
+                          <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
+                            {b.selectedSeats && b.selectedSeats.length > 0
+                              ? b.selectedSeats.map(s => s.seatLabel).join(', ')
+                              : `${b.quantity || 1} Pass(es)`}
+                          </div>
+                        </td>
+                        <td style={{ padding: '1rem', fontWeight: 800, color: '#34d399' }}>
+                          PKR {ticketRevenue.toLocaleString()}
+                        </td>
+                        <td style={{ padding: '1rem' }}>
+                          <span style={{
+                            padding: '0.25rem 0.65rem',
+                            borderRadius: '9999px',
+                            fontSize: '0.72rem',
+                            fontWeight: 800,
+                            backgroundColor: 'rgba(52, 211, 153, 0.18)',
+                            color: '#34d399'
+                          }}>
+                            Paid & Confirmed ✓
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -734,77 +697,32 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
         </div>
       )}
 
-      {/* --- TAB 1: MY EVENTS --- */}
-      {activeTab === 'my-events' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '1.5rem' }}>
-          {organizerEvents.map((ev) => (
-            <div key={ev.id} className="glass-card" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem' }}>
-                  <span className={`badge ${ev.status === 'LIVE' ? 'badge-live' : 'badge-fast'}`}>
-                    {ev.status || 'ACTIVE'}
-                  </span>
-                  <span style={{ fontSize: '0.75rem', color: '#94a3b8', fontWeight: 600 }}>{ev.city || 'Karachi'}</span>
-                </div>
-
-                <h3 style={{ fontFamily: 'var(--font-display)', fontSize: '1.25rem', fontWeight: 800, color: '#fff', marginBottom: '0.4rem' }}>
-                  {ev.title}
-                </h3>
-                <div style={{ fontSize: '0.85rem', color: '#94a3b8', marginBottom: '1rem' }}>
-                  <Calendar size={14} color="#0d9488" style={{ display: 'inline', marginRight: '4px' }} />
-                  {ev.date || 'Saturday, Jan 10 2027'}
-                </div>
-
-                {/* Progress bar */}
-                <div style={{ backgroundColor: 'rgba(0,0,0,0.3)', padding: '0.85rem', borderRadius: '10px', marginBottom: '1.25rem' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', color: '#cbd5e1', marginBottom: '0.35rem' }}>
-                    <span>Passes Sold:</span>
-                    <strong style={{ color: '#2dd4bf' }}>1,120 / 1,250 Sold</strong>
-                  </div>
-                  <div style={{ height: '8px', backgroundColor: 'rgba(255,255,255,0.08)', borderRadius: '4px', overflow: 'hidden' }}>
-                    <div style={{ width: '89.6%', height: '100%', backgroundColor: '#0d9488', borderRadius: '4px' }} />
-                  </div>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', gap: '0.5rem' }}>
-                <button onClick={() => onSelectEvent(ev)} className="btn btn-secondary" style={{ flex: 1, fontSize: '0.82rem', padding: '0.5rem' }}>
-                  Preview Event
-                </button>
-                <button onClick={() => handleExportCSV(ev.title)} className="btn btn-outline-primary" style={{ flex: 1, fontSize: '0.82rem', padding: '0.5rem' }}>
-                  <Download size={14} /> Export Roster
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* --- TAB 2: ATTENDEE ROSTER & CNIC DIRECTORY --- */}
+      {/* --- TAB 3: ATTENDEE LIST (READ-ONLY) --- */}
       {activeTab === 'roster' && (
         <div className="glass-card" style={{ padding: '1.75rem' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
             <div>
               <h3 style={{ fontSize: '1.25rem', fontWeight: 800, color: '#fff', marginBottom: '0.2rem' }}>
-                Attendee Roster & Gate Check-in Directory
+                Paid Attendee Directory
               </h3>
               <p style={{ fontSize: '0.85rem', color: '#94a3b8' }}>
-                Search attendee manifest, verify Govt CNIC numbers, check seating allocations, and export records.
+                Verified paid ticket holders ({filteredRoster.length} record{filteredRoster.length === 1 ? '' : 's'}).
               </p>
             </div>
 
-            <button onClick={() => handleExportCSV('Selected')} className="btn btn-primary" style={{ fontSize: '0.88rem' }}>
-              <FileSpreadsheet size={16} /> Export CSV Manifest
-            </button>
+            {filteredRoster.length > 0 && (
+              <button onClick={handleExportRosterCSV} className="btn btn-primary" style={{ fontSize: '0.88rem' }}>
+                <Download size={16} /> Export CSV Manifest
+              </button>
+            )}
           </div>
 
-          {/* Roster Filters Bar */}
           <div style={{ display: 'flex', gap: '1rem', marginBottom: '1.25rem', flexWrap: 'wrap' }}>
             <div style={{ position: 'relative', flexGrow: 1, maxWidth: '400px' }}>
               <Search size={16} color="#94a3b8" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
               <input
                 type="text"
-                placeholder="Search by Name, Email, CNIC, or Ticket ID..."
+                placeholder="Search by Name, Email, or Ticket ID..."
                 value={rosterSearch}
                 onChange={(e) => setRosterSearch(e.target.value)}
                 style={{ width: '100%', backgroundColor: '#16233f', color: '#fff', border: '1px solid rgba(13, 148, 136, 0.3)', borderRadius: '8px', padding: '0.6rem 0.8rem 0.6rem 2.2rem', fontSize: '0.88rem', outline: 'none' }}
@@ -823,427 +741,56 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
             </select>
           </div>
 
-          {/* Roster Table */}
           <div className="mature-table-wrapper">
             <table className="mature-data-table">
               <thead>
                 <tr>
                   <th>TICKET ID</th>
                   <th>ATTENDEE NAME</th>
-                  <th>GOVT CNIC #</th>
+                  <th>EVENT</th>
                   <th>PASS TIER / SEAT</th>
                   <th>CHECK-IN STATUS</th>
-                  <th>TIME</th>
+                  <th>CHECK-IN TIME</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredRoster.map((row) => (
-                  <tr key={row.id}>
-                    <td style={{ fontWeight: 800, color: '#2dd4bf' }}>{row.id}</td>
-                    <td>
-                      <div style={{ fontWeight: 700, color: '#fff' }}>{row.name}</div>
-                      <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>{row.email} • {row.phone}</div>
-                    </td>
-                    <td style={{ fontFamily: 'monospace' }}>{row.cnic}</td>
-                    <td>
-                      <div style={{ color: '#fbbf24', fontWeight: 700 }}>{row.tier}</div>
-                      <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>{row.seat}</div>
-                    </td>
-                    <td>
-                      <span style={{
-                        padding: '0.25rem 0.6rem',
-                        borderRadius: '9999px',
-                        fontSize: '0.72rem',
-                        fontWeight: 800,
-                        backgroundColor: row.status === 'Checked-in' ? 'rgba(52, 211, 153, 0.18)' : 'rgba(245, 158, 11, 0.18)',
-                        color: row.status === 'Checked-in' ? '#34d399' : '#fbbf24'
-                      }}>
-                        {row.status}
-                      </span>
-                    </td>
-                    <td style={{ color: '#94a3b8' }}>{row.checkedInAt}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* --- TAB 3: PROMO CODES MANAGER --- */}
-      {activeTab === 'promos' && (
-        <div className="glass-card" style={{ padding: '1.75rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
-            <div>
-              <h3 style={{ fontSize: '1.25rem', fontWeight: 800, color: '#fff', marginBottom: '0.2rem' }}>
-                Discount Promo Codes & Coupon Manager
-              </h3>
-              <p style={{ fontSize: '0.85rem', color: '#94a3b8' }}>
-                Create custom promo codes for early bird buyers, sponsors, or social media campaigns.
-              </p>
-            </div>
-
-            <button onClick={() => setShowCreatePromoModal(true)} className="btn btn-primary" style={{ fontSize: '0.88rem' }}>
-              + Create Promo Code
-            </button>
-          </div>
-
-          <div className="mature-table-wrapper">
-            <table className="mature-data-table">
-              <thead>
-                <tr>
-                  <th>PROMO CODE</th>
-                  <th>DISCOUNT</th>
-                  <th>USAGE STATS</th>
-                  <th>EXPIRY DATE</th>
-                  <th>STATUS</th>
-                  <th>ACTION</th>
-                </tr>
-              </thead>
-              <tbody>
-                {promoCodes.map((p) => (
-                  <tr key={p.id}>
-                    <td style={{ fontWeight: 900, color: '#fff', letterSpacing: '0.5px' }}>
-                      <span style={{ backgroundColor: 'rgba(13, 148, 136, 0.15)', border: '1px border-dashed #0d9488', color: '#2dd4bf', padding: '0.3rem 0.6rem', borderRadius: '6px' }}>
-                        {p.code}
-                      </span>
-                    </td>
-                    <td style={{ fontWeight: 800, color: '#34d399' }}>
-                      {p.type === 'percentage' ? `${p.value}% OFF` : `PKR ${p.value} OFF`}
-                    </td>
-                    <td>
-                      <strong>{p.currentUses}</strong> / {p.maxUses} used
-                    </td>
-                    <td style={{ color: '#94a3b8' }}>{p.expiry}</td>
-                    <td>
-                      <span style={{
-                        padding: '0.2rem 0.6rem',
-                        borderRadius: '9999px',
-                        fontSize: '0.72rem',
-                        fontWeight: 800,
-                        backgroundColor: p.active ? 'rgba(52, 211, 153, 0.2)' : 'rgba(239, 68, 68, 0.2)',
-                        color: p.active ? '#34d399' : '#f87171'
-                      }}>
-                        {p.active ? 'ACTIVE' : 'DISABLED'}
-                      </span>
-                    </td>
-                    <td>
-                      <button
-                        onClick={() => handleTogglePromoStatus(p.id)}
-                        className="btn btn-secondary"
-                        style={{ fontSize: '0.75rem', padding: '0.3rem 0.7rem' }}
-                      >
-                        {p.active ? 'Disable' : 'Enable'}
-                      </button>
+                {filteredRoster.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} style={{ padding: '2.5rem', textAlign: 'center', color: '#94a3b8' }}>
+                      No paid attendees found for the selected filter.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  filteredRoster.map((row) => (
+                    <tr key={row.id}>
+                      <td style={{ fontWeight: 800, color: '#2dd4bf' }}>{row.id}</td>
+                      <td>
+                        <div style={{ fontWeight: 700, color: '#fff' }}>{row.name}</div>
+                        <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>{row.email} • {row.phone}</div>
+                      </td>
+                      <td style={{ color: '#e2e8f0' }}>{row.event}</td>
+                      <td>
+                        <div style={{ color: '#fbbf24', fontWeight: 700 }}>{row.tier}</div>
+                        <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>{row.seat}</div>
+                      </td>
+                      <td>
+                        <span style={{
+                          padding: '0.25rem 0.6rem',
+                          borderRadius: '9999px',
+                          fontSize: '0.72rem',
+                          fontWeight: 800,
+                          backgroundColor: row.status === 'Checked-in' ? 'rgba(52, 211, 153, 0.18)' : 'rgba(245, 158, 11, 0.18)',
+                          color: row.status === 'Checked-in' ? '#34d399' : '#fbbf24'
+                        }}>
+                          {row.status}
+                        </span>
+                      </td>
+                      <td style={{ color: '#94a3b8' }}>{row.checkedInAt}</td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
-          </div>
-        </div>
-      )}
-
-      {/* --- TAB 4: GATEKEEPER QR SCANNER --- */}
-      {activeTab === 'scanner' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1.5rem' }}>
-          <div className="glass-card" style={{ padding: '2rem' }}>
-            <div style={{ textAlign: 'center', marginBottom: '1.75rem' }}>
-              <div style={{ width: '56px', height: '56px', borderRadius: '50%', backgroundColor: 'rgba(13, 148, 136, 0.2)', border: '1px solid rgba(13, 148, 136, 0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 0.75rem' }}>
-                <ScanLine size={28} color="#2dd4bf" />
-              </div>
-              <h3 style={{ fontFamily: 'var(--font-display)', fontSize: '1.4rem', color: '#fff', marginBottom: '0.35rem' }}>
-                Gatekeeper QR Check-in Validator
-              </h3>
-              <p style={{ color: '#94a3b8', fontSize: '0.88rem' }}>
-                Scan attendee QR code or enter booking reference for instant entry approval.
-              </p>
-            </div>
-
-            <form onSubmit={handleScanTicket} style={{ display: 'flex', gap: '0.75rem', marginBottom: '1.5rem' }}>
-              <input
-                type="text"
-                placeholder="Scan QR or type ref (e.g. EVL-100001)..."
-                value={scanTicketInput}
-                onChange={(e) => setScanTicketInput(e.target.value)}
-                style={{ flexGrow: 1, backgroundColor: '#16233f', color: '#fff', border: '1px solid rgba(13, 148, 136, 0.35)', borderRadius: '10px', padding: '0.75rem 1rem', fontSize: '0.95rem', outline: 'none' }}
-              />
-              <button type="submit" className="btn btn-primary" style={{ padding: '0.75rem 1.4rem' }}>
-                Verify Pass
-              </button>
-            </form>
-
-            {scanResult && (
-              <div style={{
-                padding: '1.25rem',
-                borderRadius: '14px',
-                backgroundColor: scanResult.valid ? 'rgba(13, 148, 136, 0.12)' : 'rgba(239, 68, 68, 0.12)',
-                border: scanResult.valid ? '1px solid rgba(13, 148, 136, 0.4)' : '1px solid rgba(239, 68, 68, 0.4)',
-                animation: 'fadeIn 0.3s ease'
-              }}>
-                {scanResult.valid ? (
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#2dd4bf', fontWeight: 800, fontSize: '1.05rem', marginBottom: '0.75rem' }}>
-                      <CheckCircle size={20} /> {scanResult.status}
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem', fontSize: '0.85rem', color: '#cbd5e1' }}>
-                      <div>Attendee: <strong style={{ color: '#fff' }}>{scanResult.attendee}</strong></div>
-                      <div>Event: <strong style={{ color: '#fff' }}>{scanResult.eventTitle}</strong></div>
-                      <div>Pass Tier: <strong style={{ color: '#fbbf24' }}>{scanResult.tier}</strong></div>
-                      <div>Seat: <strong style={{ color: '#2dd4bf' }}>{scanResult.seats}</strong></div>
-                    </div>
-                  </div>
-                ) : (
-                  <div style={{ color: '#f87171', fontWeight: 700, fontSize: '0.95rem' }}>
-                    {scanResult.message}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Scan Activity Log */}
-          <div className="glass-card" style={{ padding: '1.5rem' }}>
-            <h4 style={{ fontSize: '1.1rem', color: '#fff', fontWeight: 800, marginBottom: '1rem' }}>
-              Live Gate Entry Activity Log
-            </h4>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-              {recentScans.map((s, idx) => (
-                <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.3)', padding: '0.75rem 1rem', borderRadius: '10px' }}>
-                  <div>
-                    <div style={{ fontWeight: 800, color: '#fff', fontSize: '0.88rem' }}>{s.name}</div>
-                    <div style={{ fontSize: '0.75rem', color: '#2dd4bf' }}>{s.ticketId}</div>
-                  </div>
-                  <div style={{ textAlign: 'right' }}>
-                    <span style={{ fontSize: '0.7rem', color: '#34d399', fontWeight: 800, backgroundColor: 'rgba(52, 211, 153, 0.15)', padding: '2px 8px', borderRadius: '9999px' }}>
-                      {s.status}
-                    </span>
-                    <div style={{ fontSize: '0.72rem', color: '#94a3b8', marginTop: '2px' }}>{s.time}</div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* --- TAB 5: PAYOUT LEDGER --- */}
-      {activeTab === 'payouts' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '1.5rem' }}>
-          {/* Form */}
-          <div className="glass-card" style={{ padding: '2rem' }}>
-            <h3 style={{ fontFamily: 'var(--font-display)', fontSize: '1.3rem', color: '#fff', marginBottom: '0.5rem' }}>
-              Request Revenue Settlement Payout
-            </h3>
-            <p style={{ color: '#94a3b8', fontSize: '0.88rem', marginBottom: '1.5rem' }}>
-              Transfer ticket sales revenue directly to your organization's bank account or mobile wallet.
-            </p>
-
-            <form onSubmit={handleRequestPayoutSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-              <div>
-                <label style={{ display: 'block', fontSize: '0.85rem', color: '#cbd5e1', fontWeight: 600, marginBottom: '0.4rem' }}>
-                  Withdrawal Amount (PKR) *
-                </label>
-                <input
-                  required
-                  type="number"
-                  max="850000"
-                  value={payoutForm.amount}
-                  onChange={(e) => setPayoutForm({ ...payoutForm, amount: e.target.value })}
-                  style={{ width: '100%', backgroundColor: '#16233f', color: '#fff', border: '1px solid rgba(13, 148, 136, 0.3)', borderRadius: '8px', padding: '0.7rem 1rem', fontSize: '0.95rem', outline: 'none' }}
-                />
-                <span style={{ fontSize: '0.75rem', color: '#2dd4bf', marginTop: '4px', display: 'block' }}>
-                  Available Balance: PKR 850,000
-                </span>
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: '0.85rem', color: '#cbd5e1', fontWeight: 600, marginBottom: '0.4rem' }}>
-                  Transfer Method *
-                </label>
-                <SearchableSelect
-                  value={payoutForm.method}
-                  onChange={(e) => setPayoutForm({ ...payoutForm, method: e.target.value })}
-                  options={[
-                    { value: 'Bank Transfer', label: 'Direct Bank Transfer (Meezan, HBL, Alfalah)' },
-                    { value: 'JazzCash', label: 'JazzCash Corporate Account' },
-                    { value: 'EasyPaisa', label: 'EasyPaisa Merchant Account' }
-                  ]}
-                  placeholder="Select Payout Method..."
-                />
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: '0.85rem', color: '#cbd5e1', fontWeight: 600, marginBottom: '0.4rem' }}>
-                  IBAN / Account Title *
-                </label>
-                <input
-                  required
-                  type="text"
-                  value={payoutForm.accountDetails}
-                  onChange={(e) => setPayoutForm({ ...payoutForm, accountDetails: e.target.value })}
-                  style={{ width: '100%', backgroundColor: '#16233f', color: '#fff', border: '1px solid rgba(13, 148, 136, 0.3)', borderRadius: '8px', padding: '0.7rem 1rem', fontSize: '0.95rem', outline: 'none' }}
-                />
-              </div>
-
-              <button
-                disabled={payoutSubmitted}
-                type="submit"
-                className="btn btn-primary"
-                style={{
-                  padding: '0.85rem',
-                  marginTop: '0.5rem',
-                  fontSize: '0.95rem',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '0.5rem',
-                  cursor: payoutSubmitted ? 'not-allowed' : 'pointer',
-                  opacity: payoutSubmitted ? 0.75 : 1
-                }}
-              >
-                {payoutSubmitted ? (
-                  <>
-                    <RefreshCw size={16} className="animate-spin" />
-                    <span>Processing Settlement...</span>
-                  </>
-                ) : (
-                  'Submit Settlement Request'
-                )}
-              </button>
-            </form>
-          </div>
-
-          {/* Past Payout History Ledger */}
-          <div className="glass-card" style={{ padding: '2rem' }}>
-            <h3 style={{ fontSize: '1.25rem', color: '#fff', fontWeight: 800, marginBottom: '1.25rem' }}>
-              Payout Settlement Ledger
-            </h3>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              {payoutLedger.map((p) => (
-                <div key={p.id} style={{ backgroundColor: 'rgba(0,0,0,0.3)', padding: '1rem', borderRadius: '12px', border: '1px solid rgba(255,255,255,0.05)' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.4rem' }}>
-                    <span style={{ fontSize: '0.75rem', color: '#2dd4bf', fontWeight: 800 }}>{p.id}</span>
-                    <span style={{ fontSize: '0.72rem', color: '#34d399', fontWeight: 800, backgroundColor: 'rgba(52, 211, 153, 0.15)', padding: '2px 8px', borderRadius: '9999px' }}>
-                      {p.status}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: '1.2rem', fontWeight: 900, color: '#fff', marginBottom: '0.2rem' }}>
-                    PKR {p.amount.toLocaleString()}
-                  </div>
-                  <div style={{ fontSize: '0.8rem', color: '#94a3b8' }}>
-                    {p.method} • {p.date}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* --- MODAL: CREATE PROMO CODE --- */}
-      {showCreatePromoModal && (
-        <div className="modal-overlay">
-          <div className="modal-content" style={{ maxWidth: '500px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <Tag color="#0d9488" size={22} />
-                <h3 style={{ fontSize: '1.2rem', color: '#fff', fontWeight: 800 }}>Create Discount Promo Code</h3>
-              </div>
-              <button onClick={() => setShowCreatePromoModal(false)} style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer' }}>
-                <X size={20} />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreatePromoCode} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              <div>
-                <label style={{ display: 'block', fontSize: '0.82rem', color: '#cbd5e1', fontWeight: 700, marginBottom: '0.3rem' }}>Promo Code String *</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. EARLYBIRD20"
-                  value={newPromoForm.code}
-                  onChange={(e) => setNewPromoForm({ ...newPromoForm, code: e.target.value })}
-                  style={{ width: '100%', backgroundColor: '#16233f', color: '#fff', border: '1px solid rgba(13, 148, 136, 0.3)', borderRadius: '8px', padding: '0.65rem 0.9rem', outline: 'none' }}
-                />
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.82rem', color: '#cbd5e1', fontWeight: 700, marginBottom: '0.3rem' }}>Discount Type</label>
-                  <select
-                    value={newPromoForm.type}
-                    onChange={(e) => setNewPromoForm({ ...newPromoForm, type: e.target.value })}
-                    style={{ width: '100%', backgroundColor: '#16233f', color: '#fff', border: '1px solid rgba(13, 148, 136, 0.3)', borderRadius: '8px', padding: '0.65rem 0.9rem', outline: 'none' }}
-                  >
-                    <option value="percentage">Percentage (%) Off</option>
-                    <option value="fixed">Fixed Amount (PKR) Off</option>
-                  </select>
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.82rem', color: '#cbd5e1', fontWeight: 700, marginBottom: '0.3rem' }}>Value *</label>
-                  <input
-                    type="number"
-                    required
-                    min="1"
-                    value={newPromoForm.value}
-                    onChange={(e) => setNewPromoForm({ ...newPromoForm, value: e.target.value })}
-                    style={{ width: '100%', backgroundColor: '#16233f', color: '#fff', border: '1px solid rgba(13, 148, 136, 0.3)', borderRadius: '8px', padding: '0.65rem 0.9rem', outline: 'none' }}
-                  />
-                </div>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.82rem', color: '#cbd5e1', fontWeight: 700, marginBottom: '0.3rem' }}>Max Uses Limit</label>
-                  <input
-                    type="number"
-                    required
-                    value={newPromoForm.maxUses}
-                    onChange={(e) => setNewPromoForm({ ...newPromoForm, maxUses: e.target.value })}
-                    style={{ width: '100%', backgroundColor: '#16233f', color: '#fff', border: '1px solid rgba(13, 148, 136, 0.3)', borderRadius: '8px', padding: '0.65rem 0.9rem', outline: 'none' }}
-                  />
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.82rem', color: '#cbd5e1', fontWeight: 700, marginBottom: '0.3rem' }}>Expiry Date</label>
-                  <input
-                    type="date"
-                    required
-                    value={newPromoForm.expiry}
-                    onChange={(e) => setNewPromoForm({ ...newPromoForm, expiry: e.target.value })}
-                    style={{ width: '100%', backgroundColor: '#16233f', color: '#fff', border: '1px solid rgba(13, 148, 136, 0.3)', borderRadius: '8px', padding: '0.65rem 0.9rem', outline: 'none' }}
-                  />
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.5rem' }}>
-                <button type="button" onClick={() => setShowCreatePromoModal(false)} className="btn btn-secondary" style={{ width: '40%' }}>Cancel</button>
-                <button
-                  type="submit"
-                  disabled={isCreatingPromo}
-                  className="btn btn-primary"
-                  style={{
-                    width: '60%',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '0.5rem',
-                    cursor: isCreatingPromo ? 'not-allowed' : 'pointer',
-                    opacity: isCreatingPromo ? 0.75 : 1
-                  }}
-                >
-                  {isCreatingPromo ? (
-                    <>
-                      <RefreshCw size={16} className="animate-spin" />
-                      <span>Creating Code...</span>
-                    </>
-                  ) : (
-                    'Create Code'
-                  )}
-                </button>
-              </div>
-            </form>
           </div>
         </div>
       )}

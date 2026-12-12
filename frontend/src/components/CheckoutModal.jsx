@@ -5,13 +5,10 @@ import {
   Clock,
   CheckCircle,
   AlertTriangle,
-  QrCode,
   ShieldCheck,
   ExternalLink,
   Zap,
-  RefreshCw,
-  CreditCard,
-  Smartphone
+  RefreshCw
 } from 'lucide-react';
 import { bookingsApi, paymentsApi } from '../services/api';
 import PayProStatusTracker from './PayProStatusTracker';
@@ -85,28 +82,6 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
   const processingFee = Number(createdBooking?.paymentProcessingFee ?? feeQuote?.paymentProcessingFee ?? 0);
   const totalPayable = Number(createdBooking?.totalAmount ?? feeQuote?.totalAmount ?? subtotal);
 
-  const handleProceedToPayment = (e) => {
-    e.preventDefault();
-    if (!formData.name || !formData.email || !formData.phone) {
-      showError('Validation Error', 'Please fill out Name, Email, and Mobile Number.');
-      return;
-    }
-    if (!loggedUser) {
-      showError('Authorization Required', 'Only authorized and verified users can purchase tickets. Please log in first.');
-      return;
-    }
-    if (context.secondsRemaining <= 0) {
-      showError('Hold Expired', 'Seat hold timer has expired. Please select your seats again.');
-      onClose();
-      return;
-    }
-    if (isCaptchaEnabled && !captchaToken) {
-      showError('Security Check', 'Please complete the security verification challenge before continuing.');
-      return;
-    }
-    dispatch({ type: 'PROCEED' });
-  };
-
   // Helper to create a backend booking record if not already created
   const createBookingRecord = async (paymentMethod = 'PayPro') => {
     if (context.booking) return context.booking;
@@ -162,6 +137,10 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
       onClose();
       return;
     }
+    if (isCaptchaEnabled && !captchaToken) {
+      showError('Security Check', 'Please complete the security verification challenge before continuing.');
+      return;
+    }
 
     dispatch({ type: 'INITIATE_START' });
     try {
@@ -209,28 +188,25 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
         });
       }
 
-      // Seamless hosted redirect matching ACPKHI (acpkhi.com/events)
-      if (paymentUrl) {
-        dispatch({
-          type: 'START_REDIRECT',
-          payload: { booking, paymentUrl, voucher }
-        });
-        showSuccess('Redirecting to PayPro 💳', 'Connecting to PayPro checkout portal...');
-        setTimeout(() => {
-          window.location.assign(paymentUrl);
-        }, 350);
-        return;
-      }
-
+      // Open PayPro Click2Pay in a new tab while keeping EventLand's voucher + status tracker open
+      // so users are never stranded if a PayPro channel (e.g. Raast QR) errors out.
       dispatch({
         type: 'VOUCHER_ISSUED',
         payload: {
           booking,
           voucher,
+          paymentUrl: paymentUrl || null,
+          payproResponse: response,
           expiresAt: response?.expiresAt || booking?.paymentExpiresAt || new Date(Date.now() + 1800000).toISOString()
         }
       });
-      showSuccess('PayPro Invoice Ready 💳', `PayPro Voucher #: ${voucher}`);
+
+      if (paymentUrl) {
+        window.open(paymentUrl, '_blank', 'noopener,noreferrer');
+        showSuccess('PayPro Portal Opened 💳', 'Complete payment in the PayPro tab or use the 1Link Voucher below.');
+      } else {
+        showSuccess('PayPro Invoice Ready 💳', `PayPro Voucher #: ${voucher}`);
+      }
     } catch (err) {
       console.error('PayPro Checkout error:', err);
       resetCaptcha();
@@ -255,16 +231,11 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
     }
   };
 
-  // Step tracker mapping
+  // Step tracker mapping (2-step direct PayPro checkout)
   const stepNumber = useMemo(() => {
     switch (state) {
       case 'buyer_info': return 1;
-      case 'payment_method': return 2;
-      case 'redirecting': return 2;
-      case 'voucher_pending': return 3;
-      case 'confirmed': return 3;
-      case 'failed': return 3;
-      default: return 1;
+      default: return 2;
     }
   }, [state]);
 
@@ -350,8 +321,7 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
             <div className="checkout-steps-bar" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1.75rem' }}>
               {[
                 { num: 1, label: '1. Buyer Info' },
-                { num: 2, label: '2. Online Payment' },
-                { num: 3, label: '3. Confirmation' }
+                { num: 2, label: '2. PayPro Payment & Confirmation' }
               ].map(s => (
                 <div key={s.num} style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
                   <div style={{
@@ -393,7 +363,7 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
 
         {/* --- STEP 1: BUYER INFORMATION --- */}
         {state === 'buyer_info' && (
-          <form onSubmit={handleProceedToPayment}>
+          <form onSubmit={handleInitiatePayProCheckout}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '1rem', marginBottom: '1.25rem' }}>
               <div style={{ gridColumn: '1 / -1' }}>
                 <label style={{ display: 'block', fontSize: '0.8125rem', color: '#cbd5e1', fontWeight: 600, marginBottom: '0.35rem' }}>
@@ -488,145 +458,32 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
 
             <button
               type="submit"
+              disabled={isInitiatingPayPro}
               className="btn btn-primary"
-              style={{ width: '100%', padding: '0.9rem', fontSize: '1rem', fontWeight: 700, borderRadius: '12px' }}
+              style={{
+                width: '100%',
+                padding: '0.9rem',
+                fontSize: '1rem',
+                fontWeight: 700,
+                borderRadius: '12px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '0.5rem',
+                cursor: isInitiatingPayPro ? 'not-allowed' : 'pointer',
+                opacity: isInitiatingPayPro ? 0.75 : 1
+              }}
             >
-              Continue to Payment Options →
+              {isInitiatingPayPro ? (
+                <>
+                  <RefreshCw size={18} className="animate-spin" />
+                  <span>Connecting to PayPro Gateway...</span>
+                </>
+              ) : (
+                'Proceed to PayPro Checkout →'
+              )}
             </button>
           </form>
-        )}
-
-        {/* --- STEP 2: UNIFIED PAYPRO CHECKOUT REVIEW --- */}
-        {state === 'payment_method' && (
-          <div>
-            {/* Itemized Amount Payable Banner */}
-            <div style={{
-              background: 'linear-gradient(135deg, rgba(13, 148, 136, 0.25), rgba(15, 23, 42, 0.7))',
-              border: '1px solid rgba(45, 212, 191, 0.35)',
-              borderRadius: '16px',
-              padding: '1.25rem',
-              marginBottom: '1.25rem'
-            }}>
-              <div style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: '0.75rem',
-                marginBottom: '0.9rem'
-              }}>
-                <div>
-                  <span style={{ fontSize: '0.78rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.05em', fontWeight: 600 }}>
-                    Total Amount Due (PayPro)
-                  </span>
-                  <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#2dd4bf', letterSpacing: '-0.02em' }}>
-                    {quoteLoading ? 'Calculating...' : `PKR ${totalPayable.toLocaleString()}`}
-                  </div>
-                </div>
-                <div style={{ textAlign: 'right', fontSize: '0.8rem', color: '#94a3b8' }}>
-                  <div>{selectedSeats.length} {selectedSeats.length === 1 ? 'ticket' : 'tickets'} reserved</div>
-                  <div style={{ color: '#2dd4bf', fontWeight: 600 }}>⚡ Instant 1Pay Verification</div>
-                </div>
-              </div>
-
-              <div style={{
-                borderTop: '1px solid rgba(255, 255, 255, 0.1)',
-                paddingTop: '0.75rem',
-                display: 'grid',
-                gap: '0.35rem',
-                fontSize: '0.82rem',
-                color: '#cbd5e1'
-              }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: '#94a3b8' }}>Ticket Subtotal:</span>
-                  <span>PKR {subtotal.toLocaleString()}</span>
-                </div>
-                {platformFee > 0 && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: '#94a3b8' }}>Platform Service Fee:</span>
-                    <span>PKR {platformFee.toLocaleString()}</span>
-                  </div>
-                )}
-                {processingFee > 0 && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: '#94a3b8' }}>PayPro Gateway Processing Fee:</span>
-                    <span>PKR {processingFee.toLocaleString()}</span>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Unified PayPro Accepted Channels Info */}
-            <div style={{
-              background: 'rgba(15, 23, 42, 0.6)',
-              border: '1px solid rgba(45, 212, 191, 0.25)',
-              borderRadius: '16px',
-              padding: '1.15rem',
-              marginBottom: '1.25rem'
-            }}>
-              <div style={{ fontSize: '0.85rem', color: '#e2e8f0', fontWeight: 700, marginBottom: '0.75rem' }}>
-                Pay Securely via PayPro Hosted Checkout:
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 170px), 1fr))', gap: '0.6rem', marginBottom: '0.85rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.6rem 0.75rem', borderRadius: '10px', background: 'rgba(255, 255, 255, 0.04)', border: '1px solid rgba(255, 255, 255, 0.08)', fontSize: '0.8rem', color: '#f8fafc', fontWeight: 600 }}>
-                  <Smartphone size={16} color="#38bdf8" /> EasyPaisa / JazzCash
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.6rem 0.75rem', borderRadius: '10px', background: 'rgba(255, 255, 255, 0.04)', border: '1px solid rgba(255, 255, 255, 0.08)', fontSize: '0.8rem', color: '#f8fafc', fontWeight: 600 }}>
-                  <CreditCard size={16} color="#2dd4bf" /> Visa / MasterCard
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.6rem 0.75rem', borderRadius: '10px', background: 'rgba(255, 255, 255, 0.04)', border: '1px solid rgba(255, 255, 255, 0.08)', fontSize: '0.8rem', color: '#f8fafc', fontWeight: 600 }}>
-                  <QrCode size={16} color="#a78bfa" /> Zindagi QR / Raast
-                </div>
-              </div>
-              <div style={{ fontSize: '0.8rem', color: '#94a3b8', lineHeight: 1.5 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', color: '#2dd4bf', fontWeight: 700, marginBottom: '0.3rem' }}>
-                  <ShieldCheck size={15} /> 100% SBP Authorized PayPro Gateway
-                </div>
-                You will be redirected to PayPro&apos;s official secure portal (or issued a 1Link Consumer ID) where you can complete payment using your preferred card, mobile wallet, QR, or banking app.
-              </div>
-            </div>
-
-            {/* Actions */}
-            <div style={{ display: 'flex', gap: '0.75rem' }}>
-              <button
-                type="button"
-                onClick={() => dispatch({ type: 'BACK' })}
-                className="btn btn-outline-secondary"
-                style={{ padding: '0.85rem 1.25rem', borderRadius: '10px' }}
-              >
-                ← Back
-              </button>
-              <button
-                type="button"
-                onClick={handleInitiatePayProCheckout}
-                disabled={isInitiatingPayPro}
-                className="btn btn-primary"
-                style={{
-                  flex: 1,
-                  padding: '0.85rem',
-                  fontSize: '0.98rem',
-                  fontWeight: 800,
-                  borderRadius: '10px',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '0.5rem',
-                  background: 'linear-gradient(135deg, #0d9488, #0f766e)',
-                  cursor: isInitiatingPayPro ? 'not-allowed' : 'pointer',
-                  opacity: isInitiatingPayPro ? 0.75 : 1
-                }}
-              >
-                {isInitiatingPayPro ? (
-                  <>
-                    <RefreshCw size={18} className="animate-spin" />
-                    <span>Connecting to PayPro Gateway...</span>
-                  </>
-                ) : (
-                  'Proceed to PayPro Online Gateway →'
-                )}
-              </button>
-            </div>
-          </div>
         )}
 
         {/* --- STEP 3: PAYPRO INVOICE & STATUS TRACKER --- */}
@@ -654,7 +511,7 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
               PayPro 1Pay Invoice Ready!
             </h3>
             <p style={{ fontSize: '0.88rem', color: '#94a3b8', maxWidth: '500px', margin: '0 auto 1.5rem', lineHeight: 1.5 }}>
-              Use your PayPro Consumer Voucher Number or click the direct payment link below to complete payment instantly via EasyPaisa, JazzCash, or Zindagi QR Code.
+              Click the PayPro portal button below to pay online, or pay using the 1Link Consumer Voucher ID in any Pakistani banking app. If Raast QR is unavailable on PayPro, use the 1Link Consumer ID or JazzCash/Card.
             </p>
 
             {/* PayPro Voucher Box */}

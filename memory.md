@@ -1290,5 +1290,48 @@ dotnet ef database update --project backend/src/EventLand.Infrastructure --start
    - Added unit tests in [`PayProServiceTests.cs`](file:///e:/Projects/EventLand/backend/tests/EventLand.UnitTests/PayProServiceTests.cs) and [`PayProCallbackControllerTests.cs`](file:///e:/Projects/EventLand/backend/tests/EventLand.UnitTests/PayPro/PayProCallbackControllerTests.cs) covering YAML credential binding with special characters, `PayProHealthCheck`, `401` retry, concurrent stampede protection, `IOptionsMonitor` credential-rotation reload, and unconfigured webhook fail-closed behavior.
    - Ran `dotnet test backend/tests/EventLand.UnitTests/EventLand.UnitTests.csproj`: **195/195 backend tests passing (100% green)**.
 
+#### Post-Phase 16: PayPro Anti-Fake-Payment Hardening, Paid-Only Organizer Portal & Streamlined Checkout (December 12, 2026)
+
+1. **PayPro Anti-Fake-Payment Hardening & Order Sync**:
+   - **[`PayProService.cs`](file:///e:/Projects/EventLand/backend/src/EventLand.Infrastructure/Services/PayProService.cs)**:
+     - Hardened `ProcessIpnCallbackAsync` and `VerifyInvoiceStatusAsync` to validate remote PayPro `Status` (`PAID` / `SETTLED` / `SUCCESS`) and `AmountPaid >= TotalAmount`, and disabled `IsDemo` verification bypasses when `IHostEnvironment.IsProduction()` is true.
+     - Updated `ApplySuccessfulPaymentAsync` to reject late payments on `Expired` / `Cancelled` / `Rejected` / `Refunded` bookings (`LATE_PAYMENT_REQUIRES_REVIEW`), lock seats atomically via `ExecuteUpdateAsync`, and keep `Modules.PayPro.Entities.Order` (`PayProOrders`) synchronized.
+   - **[`PayProCallbackController.cs`](file:///e:/Projects/EventLand/backend/src/Modules/PayPro/Webhooks/PayProCallbackController.cs)**: Rejected callbacks for `Blocked` or `Failed` orders.
+   - **[`BookingService.cs`](file:///e:/Projects/EventLand/backend/src/EventLand.Application/Services/BookingService.cs) & [`AdminBookingsController.cs`](file:///e:/Projects/EventLand/backend/src/EventLand.Api/Controllers/Admin/AdminBookingsController.cs)**: Blocked manual bank confirmation on `PaymentMethod.PayPro` bookings and locked `PUT /api/admin/bookings/{id}/status` to `[Authorize(Policy = AppPolicies.RequireAdmin)]`.
+   - **[`PayProClient.cs`](file:///e:/Projects/EventLand/backend/src/EventLand.Infrastructure/Services/PayProClient.cs)**: Aligned `IssueDate` and `OrderDueDate` to Pakistan Standard Time (`Asia/Karachi` / `Pakistan Standard Time`, clamped `OrderDueDate >= IssueDate`), and added safe `ContentType` + truncated snippet logging on PayPro HTTP errors.
+
+2. **Backend Paid-Only Enforcement, Enriched DTO & Streaming CSV Export**:
+   - **[`BookingDtos.cs`](file:///e:/Projects/EventLand/backend/src/EventLand.Application/Dtos/BookingDtos.cs) & [`AdminService.cs`](file:///e:/Projects/EventLand/backend/src/EventLand.Infrastructure/Services/AdminService.cs)**: Added `IsCheckedIn`, `CheckedInAt`, `ScanState`, and `ProviderTransactionId` to `BookingDto`; added `.AsSplitQuery()`, `paymentStatus` filtering, and `paidOnly` filtering (`PaymentStatus.Paid && State == BookingState.Confirmed`) in `BuildBookingsQuery`, `GetBookingsAsync`, and `GetBookingsForExportAsync`.
+   - **[`AdminBookingsController.cs`](file:///e:/Projects/EventLand/backend/src/EventLand.Api/Controllers/Admin/AdminBookingsController.cs)**: Forced `paidOnly = true` (ignoring client query overrides) for non-admin Organizer callers on `GET /api/admin/bookings` and `GET /api/admin/bookings/export`. Added `GET /api/admin/bookings/export` with UTF-8 BOM and CSV formula-injection neutralization (`=`, `+`, `-`, `@`, `\t`, `\r`).
+   - **[`BookingConfiguration.cs`](file:///e:/Projects/EventLand/backend/src/EventLand.Infrastructure/Persistence/Configurations/BookingConfiguration.cs) & [`20261212054457_AddBookingPaidCompositeIndex.cs`](file:///e:/Projects/EventLand/backend/src/EventLand.Infrastructure/Migrations/20261212054457_AddBookingPaidCompositeIndex.cs)**: Added composite index `IX_Bookings_EventId_PaymentStatus_State_CreatedAt` on `Bookings`.
+
+3. **Admin Bookings Status UI, Organizer Paid-Only Portal & Streamlined Checkout**:
+   - **[`AdminBookingsTab.jsx`](file:///e:/Projects/EventLand/frontend/src/components/admin/AdminBookingsTab.jsx)**: Added `getPaymentStatusMeta` covering `Paid & Confirmed ✓`, `Pending Verification ⏳`, `Awaiting Payment`, `Failed ✕`, `Expired ⏱`, `Cancelled`, and `Refunded ↩`; restricted `adminTotalRevenue` and `adminTotalTicketsSold` strictly to `Paid` bookings; added live **"Sync PayPro"** button for pending PayPro orders; hid manual bank-verify buttons on PayPro rows; wired server-backed CSV export.
+   - **[`OrganizerDashboard.jsx`](file:///e:/Projects/EventLand/frontend/src/components/OrganizerDashboard.jsx), [`exportUtils.js`](file:///e:/Projects/EventLand/frontend/src/utils/exportUtils.js) & [`api.js`](file:///e:/Projects/EventLand/frontend/src/services/api.js)**: Restricted Organizer bookings, KPIs (including Ticket Subtotal Gross vs total incl. fees), Orders Log, Attendee Roster, Gate Scanner lookup, and CSV exports strictly to `Paid` + `Confirmed` tickets; removed `sampleRoster`, fallback data leaks, and hardcoded Roster event options.
+   - **[`CheckoutModal.jsx`](file:///e:/Projects/EventLand/frontend/src/components/CheckoutModal.jsx) & [`checkoutReducer.ts`](file:///e:/Projects/EventLand/frontend/src/machines/checkoutReducer.ts)**: Removed the pre-selectable payment mode cards / Step 2 `payment_method` screen for a direct 2-step checkout (`1. Buyer Info` → `2. PayPro Payment & Confirmation`), opening Click2Pay in a new tab while keeping the 1Link Consumer Voucher ID and live `PayProStatusTracker` open for fallback recovery.
+
+4. **Verification**:
+   - Added [`PayProHardeningAndVisibilityTests.cs`](file:///e:/Projects/EventLand/backend/tests/EventLand.UnitTests/PayProHardeningAndVisibilityTests.cs) and [`exportUtils.test.js`](file:///e:/Projects/EventLand/frontend/src/utils/exportUtils.test.js).
+   - Ran `dotnet test backend/tests/EventLand.UnitTests/EventLand.UnitTests.csproj`: **199/199 backend tests passing (0 failed, 0 skipped)**.
+   - Ran `npx --prefix frontend vitest run src/utils/exportUtils.test.js`: **3/3 tests passing**.
+   - Ran `npm --prefix frontend run lint` (0 errors, 2 pre-existing warnings) and `npm --prefix frontend run build` (built cleanly in 11.77s).
+
+#### Post-Phase 16: Read-Only Organizer Portal & 0-Event Count Fix (December 12, 2026)
+
+1. **Backend Read-Only Event Scoping (Zero DB Changes)**:
+   - **[`IAdminService.cs`](file:///e:/Projects/EventLand/backend/src/EventLand.Application/Interfaces/IAdminService.cs) & [`AdminService.cs`](file:///e:/Projects/EventLand/backend/src/EventLand.Infrastructure/Services/AdminService.cs)**: Added optional `int? organizerId = null` filtering to `GetEventsAsync` and `GetEventByIdAsync` (ordered by `Id` descending).
+   - **[`AdminEventsController.cs`](file:///e:/Projects/EventLand/backend/src/EventLand.Api/Controllers/Admin/AdminEventsController.cs)**: Scoped `GET /api/admin/events` and `GET /api/admin/events/{id}` to `User.GetOrganizerId()` for non-admin Organizers, and locked `CreateEvent`, `UpdateEvent`, `DeleteEvent`, and `ToggleClose` to `[Authorize(Policy = AppPolicies.RequireAdmin)]`.
+
+2. **Read-Only Organizer Dashboard ([`OrganizerDashboard.jsx`](file:///e:/Projects/EventLand/frontend/src/components/OrganizerDashboard.jsx))**:
+   - Fixed the `0` event count bug by fetching scoped organizer events (`adminApi.events.getAll(1, 100)`) alongside paid bookings (`adminApi.bookings.getAll(..., { paidOnly: true })`) directly from the backend, tracking `hasBackendEvents` so backend-scoped events are used directly without redundant client-side re-filtering, and propagating `organizerId` and `organizerName` into `currentUser` in [`AuthModal.jsx`](file:///e:/Projects/EventLand/frontend/src/components/AuthModal.jsx) (on login) and [`App.jsx`](file:///e:/Projects/EventLand/frontend/src/App.jsx) (on `authApi.getMe()`).
+   - Removed all write/mutation UI (**Create & Host New Event**, **Promo Codes Manager**, **Gatekeeper QR Scanner**, **Payout Ledger / Request Payout**), leaving a read-only Ticketwala-style reporting portal (**My Events**, **Paid Orders**, **Attendee List**).
+   - Replaced hardcoded event card sales numbers with real per-event **Paid Orders**, **Tickets Sold**, and **Gross Ticket Revenue (PKR)**, and made all CSV/Excel export buttons visible **only** when matching paid orders/attendees exist.
+
+3. **Verification**:
+   - Added `AdminEventsController_ScopesGetEventsToOrganizer_AndLocksMutationsToAdmin` in [`PayProHardeningAndVisibilityTests.cs`](file:///e:/Projects/EventLand/backend/tests/EventLand.UnitTests/PayProHardeningAndVisibilityTests.cs).
+   - Ran `dotnet test backend/tests/EventLand.UnitTests/EventLand.UnitTests.csproj`: **200/200 backend tests passing (0 failed, 0 skipped)**.
+   - Ran `npx --prefix frontend vitest run src/utils/exportUtils.test.js`: **3/3 tests passing**.
+   - Ran `npm --prefix frontend run lint` (0 errors, 2 pre-existing warnings) and `npm --prefix frontend run build` (built cleanly in 7.52s).
+
 ---
-*Last Updated: December 2026 (PayPro Live Gateway Hardening, YAML Live Secret Management with secrets.live.yml, IOptionsMonitor Hot-Reload & Polly/HttpClient Optimizations; 195 Backend Tests Green on .NET 10, 20 Frontend Tests Green)*
+*Last Updated: December 12, 2026 (Read-Only Organizer Portal & 0-Event Count Fix, PayPro Anti-Fake-Payment Hardening, Paid-Only Organizer Exports, Streamlined Direct-to-PayPro Checkout; 200 Backend Tests Green on .NET 10, Frontend Lint & Build Clean)*
