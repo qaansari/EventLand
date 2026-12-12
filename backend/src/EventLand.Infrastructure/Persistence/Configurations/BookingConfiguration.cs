@@ -126,6 +126,10 @@ public sealed class BookingConfiguration : IEntityTypeConfiguration<Booking>
         builder.HasIndex(b => new { b.EventId, b.State })
                .HasDatabaseName("IX_Bookings_EventId_State");
 
+        // High-speed composite index for Organizer paid-only queries & Admin filtered exports
+        builder.HasIndex(b => new { b.EventId, b.PaymentStatus, b.State, b.CreatedAt })
+               .HasDatabaseName("IX_Bookings_EventId_PaymentStatus_State_CreatedAt");
+
         // Composite index for PendingBookingExpiryService — queried every 60 seconds
         builder.HasIndex(b => new { b.PaymentStatus, b.PaymentExpiresAt })
                .HasDatabaseName("IX_Bookings_PaymentStatus_PaymentExpiresAt");

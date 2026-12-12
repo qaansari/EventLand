@@ -151,6 +151,14 @@ public class PayProCallbackController : ControllerBase
                     continue;
                 }
 
+                // Reject blocked or failed orders
+                if (existingOrder.Status == OrderStatus.Blocked || existingOrder.Status == OrderStatus.Failed)
+                {
+                    _logger.LogWarning("PayPro callback rejected: Invoice {InvoiceId} is in {Status} state.", invoiceId, existingOrder.Status);
+                    responseItems.Add(new PayProCallbackResponseItem("02", invoiceId, $"Invoice is {existingOrder.Status}"));
+                    continue;
+                }
+
                 // If already paid, report success idempotently
                 if (existingOrder.Status == OrderStatus.Paid)
                 {

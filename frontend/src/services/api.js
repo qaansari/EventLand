@@ -341,11 +341,27 @@ export const adminApi = {
     delete: async (id) => request(`/admin/seating-zones/${id}`, { method: 'DELETE' })
   },
   bookings: {
-    getAll: async (pageNumber = 1, pageSize = 10, eventId = null, search = null) => {
+    getAll: async (pageNumber = 1, pageSize = 10, eventId = null, search = null, { paymentStatus = null, paidOnly = false } = {}) => {
       const query = new URLSearchParams({ pageNumber, pageSize });
       if (eventId) query.append('eventId', eventId);
       if (search) query.append('search', search);
+      if (paymentStatus && paymentStatus !== 'All') query.append('paymentStatus', paymentStatus);
+      if (paidOnly) query.append('paidOnly', 'true');
       return request(`/admin/bookings?${query.toString()}`);
+    },
+    exportCsv: async ({ eventId = null, search = null, paymentStatus = null, paidOnly = false } = {}) => {
+      const query = new URLSearchParams();
+      if (eventId) query.append('eventId', eventId);
+      if (search) query.append('search', search);
+      if (paymentStatus && paymentStatus !== 'All') query.append('paymentStatus', paymentStatus);
+      if (paidOnly) query.append('paidOnly', 'true');
+      const qs = query.toString();
+      const token = getStoredToken();
+      const headers = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`${BASE_URL}/admin/bookings/export${qs ? `?${qs}` : ''}`, { headers });
+      if (!res.ok) throw new Error(`Export failed with status ${res.status}`);
+      return res.blob();
     },
     getById: async (id) => request(`/admin/bookings/${id}`),
     updateStatus: async (id, status, paymentStatus) => request(`/admin/bookings/${id}/status`, {

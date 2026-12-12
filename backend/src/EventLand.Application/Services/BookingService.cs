@@ -311,6 +311,9 @@ public class BookingService : IBookingService
     {
         var booking = await GetBookingForMutationAsync(id);
 
+        if (booking.PaymentMethod == PaymentMethod.PayPro)
+            throw new InvalidOperationException("PayPro bookings cannot be manually confirmed as bank transfers. Use PayPro status synchronization instead.");
+
         if (booking.PaymentStatus == PaymentStatus.Paid)
             return MapToDto(booking);
 
@@ -679,7 +682,11 @@ public class BookingService : IBookingService
             b.Event?.Venue?.Name,
             b.SubtotalAmount,
             b.PlatformFee,
-            b.PaymentProcessingFee
+            b.PaymentProcessingFee,
+            b.IsCheckedIn,
+            b.CheckedInAt,
+            b.ScanState.ToString(),
+            b.PaymentTransactions?.OrderByDescending(pt => pt.CreatedAt).Select(pt => pt.ProviderTransactionId).FirstOrDefault()
         );
     }
 

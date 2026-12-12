@@ -17,8 +17,34 @@ import {
 } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
 import SearchableSelect from '../SearchableSelect';
-import { getEventImageUrl, getPaymentSlipUrl } from '../../services/api';
+import { getEventImageUrl, getPaymentSlipUrl, adminApi, paymentsApi } from '../../services/api';
 import { exportTicketPdf } from '../../utils/ticketPdfExporter';
+import { downloadCsvFile, formatExportDate, triggerBlobDownload } from '../../utils/exportUtils';
+
+export function getPaymentStatusMeta(b) {
+  const pay = String(b?.paymentStatus ?? '').trim().toLowerCase();
+  const st = String(b?.status ?? '').trim().toLowerCase();
+
+  if (pay === 'paid' || b?.paymentStatus === 1) {
+    return { key: 'Paid', label: 'Paid & Confirmed ✓', bg: 'rgba(13, 148, 136, 0.2)', color: '#2dd4bf', isPaid: true };
+  }
+  if (pay === 'refunded') {
+    return { key: 'Refunded', label: 'Refunded ↩', bg: 'rgba(168, 85, 247, 0.2)', color: '#c084fc', isPaid: false };
+  }
+  if (pay === 'expired') {
+    return { key: 'Expired', label: 'Expired ⏱', bg: 'rgba(100, 116, 139, 0.25)', color: '#cbd5e1', isPaid: false };
+  }
+  if (pay === 'failed') {
+    return { key: 'Failed', label: 'Failed ✕', bg: 'rgba(239, 68, 68, 0.2)', color: '#f87171', isPaid: false };
+  }
+  if (st === 'cancelled') {
+    return { key: 'Cancelled', label: 'Cancelled', bg: 'rgba(239, 68, 68, 0.16)', color: '#fca5a5', isPaid: false };
+  }
+  if (pay === 'pendingverification' || Boolean(b?.bankTransactionRef) || Boolean(b?.paymentProofUrl)) {
+    return { key: 'PendingVerification', label: 'Pending Verification ⏳', bg: 'rgba(245, 158, 11, 0.2)', color: '#fbbf24', isPaid: false };
+  }
+  return { key: 'AwaitingPayment', label: 'Awaiting Payment', bg: 'rgba(56, 189, 248, 0.18)', color: '#38bdf8', isPaid: false };
+}
 
 export default function AdminBookingsTab({
   eventsList = [],
@@ -39,6 +65,8 @@ export default function AdminBookingsTab({
   const [bookingSearch, setBookingSearch] = useState('');
   const [previewProofModal, setPreviewProofModal] = useState(null);
   const [exportingTicketId, setExportingTicketId] = useState(null);
+  const [syncingBookingRef, setSyncingBookingRef] = useState(null);
+  const [exportingCsv, setExportingCsv] = useState(false);
 
   // Memoized Filtered Bookings
   const filteredBookings = useMemo(() => {
@@ -59,11 +87,9 @@ export default function AdminBookingsTab({
       }
 
       if (bookingStatusFilter !== 'All') {
-        const isPaid = b.paymentStatus === 'Paid' || b.paymentStatus === 'PAID' || b.paymentStatus === 1 || b.status === 'Confirmed';
-        if (bookingStatusFilter === 'Paid' && !isPaid) return false;
-        if (bookingStatusFilter === 'Pending' && (isPaid || b.status === 'Cancelled')) return false;
-        if (bookingStatusFilter === 'Cancelled' && b.status !== 'Cancelled') return false;
-        if (bookingStatusFilter === 'Confirmed' && b.status !== 'Confirmed') return false;
+        const meta = getPaymentStatusMeta(b);
+        const normalizedFilter = bookingStatusFilter.replace(/\s+/g, '');
+        if (meta.key !== normalizedFilter) return false;
       }
 
       if (bookingSearch.trim()) {
@@ -81,67 +107,88 @@ export default function AdminBookingsTab({
     });
   }, [bookingsList, eventsList, bookingEventFilter, bookingShowFilter, bookingStatusFilter, bookingSearch]);
 
-  // Live KPI Calculations
+  // Live KPI Calculations (Revenue counts strictly Paid bookings only)
   const adminTotalOrdersPlaced = filteredBookings.length;
-  const adminTotalTicketsSold = filteredBookings.reduce((sum, b) => sum + (Number(b.quantity) || 1), 0);
+  const adminTotalTicketsSold = filteredBookings
+    .filter(b => getPaymentStatusMeta(b).isPaid)
+    .reduce((sum, b) => sum + (Number(b.quantity) || 1), 0);
   const adminTotalRevenue = filteredBookings
-    .filter(b => b.paymentStatus === 'Paid' || b.paymentStatus === 'PAID' || b.paymentStatus === 1 || b.status === 'Confirmed' || !b.paymentStatus)
+    .filter(b => getPaymentStatusMeta(b).isPaid)
     .reduce((sum, b) => sum + (Number(b.totalAmount) || 0), 0);
 
-  // Export Bookings (CSV / Excel)
-  const handleExportAdminOrders = (format = 'csv') => {
-    if (filteredBookings.length === 0) {
-      showError('Export Empty', 'No bookings found matching selected filters.');
-      return;
+  const handleSyncPayProStatus = async (bookingRef) => {
+    if (!bookingRef || syncingBookingRef) return;
+    setSyncingBookingRef(bookingRef);
+    try {
+      const res = await paymentsApi.getStatus(bookingRef);
+      if (res?.isPaid) {
+        showSuccess('PayPro Synced ✓', `Booking #${bookingRef} is confirmed as Paid.`);
+      } else {
+        showSuccess('PayPro Checked', `Booking #${bookingRef} current status: ${res?.paymentStatus || res?.status || 'Pending'}.`);
+      }
+      if (fetchBackendData) await fetchBackendData();
+    } catch (err) {
+      showError('PayPro Sync Failed', err?.message || `Could not query PayPro for #${bookingRef}.`);
+    } finally {
+      setSyncingBookingRef(null);
     }
+  };
 
-    const headers = [
-      'Booking Ref',
-      'Customer Name',
-      'Customer Email',
-      'Customer Phone',
-      'Event Title',
-      'Show Slot',
-      'Quantity',
-      'Total Amount (PKR)',
-      'Status',
-      'Payment Status',
-      'Payment Method',
-      'Transaction Ref',
-      'Booking Date'
-    ];
+  // Export Bookings (Server-backed full CSV with UTF-8 BOM & formula sanitization)
+  const handleExportAdminOrders = async () => {
+    if (exportingCsv) return;
+    setExportingCsv(true);
+    try {
+      const matchedEvent = bookingEventFilter !== 'All'
+        ? eventsList.find(ev => ev.title === bookingEventFilter || String(ev.id) === String(bookingEventFilter))
+        : null;
+      const statusParam = bookingStatusFilter !== 'All' ? bookingStatusFilter.replace(/\s+/g, '') : null;
+      const cleanEvName = bookingEventFilter !== 'All' ? bookingEventFilter.replace(/[^a-zA-Z0-9]/g, '_') : 'All_Events';
 
-    const rows = filteredBookings.map(b => [
-      `"${(b.bookingRef || `EVL-${b.id}`).replace(/"/g, '""')}"`,
-      `"${(b.customerName || '').replace(/"/g, '""')}"`,
-      `"${(b.customerEmail || '').replace(/"/g, '""')}"`,
-      `"${(b.customerPhone || '').replace(/"/g, '""')}"`,
-      `"${(b.eventTitle || '').replace(/"/g, '""')}"`,
-      `"${(b.showTitle || b.showDate || '').replace(/"/g, '""')}"`,
-      b.quantity || 1,
-      b.totalAmount || 0,
-      `"${(b.status || 'Confirmed').replace(/"/g, '""')}"`,
-      `"${(b.paymentStatus || 'Paid').replace(/"/g, '""')}"`,
-      `"${(b.paymentMethod || 'Online').replace(/"/g, '""')}"`,
-      `"${(b.bankTransactionRef || '').replace(/"/g, '""')}"`,
-      `"${b.createdAt ? new Date(b.createdAt).toLocaleDateString() : ''}"`
-    ]);
-
-    const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\r\n');
-    const mimeType = format === 'excel' ? 'application/vnd.ms-excel;charset=utf-8;' : 'text/csv;charset=utf-8;';
-    const ext = format === 'excel' ? 'xls' : 'csv';
-    const blob = new Blob([csvContent], { type: mimeType });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    const cleanEvName = bookingEventFilter !== 'All' ? bookingEventFilter.replace(/[^a-zA-Z0-9]/g, '_') : 'All_Events';
-    link.download = `Admin_Orders_${cleanEvName}_${Date.now()}.${ext}`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-
-    showSuccess(`Orders Exported (${ext.toUpperCase()}) 📥`, `Successfully exported ${filteredBookings.length} order(s).`);
+      try {
+        const blob = await adminApi.bookings.exportCsv({
+          eventId: matchedEvent?.id || null,
+          search: bookingSearch.trim() || null,
+          paymentStatus: statusParam
+        });
+        triggerBlobDownload(blob, `Admin_Orders_${cleanEvName}_${Date.now()}.csv`);
+        showSuccess('Orders Exported (CSV) 📥', 'Full filtered bookings exported with formula protection.');
+        return;
+      } catch {
+        // Fallback to client-side hardened CSV export of current view if offline/mocked
+        if (filteredBookings.length === 0) {
+          showError('Export Empty', 'No bookings found matching selected filters.');
+          return;
+        }
+        const headers = [
+          'Booking Ref', 'Customer Name', 'Customer Email', 'Customer Phone',
+          'Event Title', 'Show Slot', 'Quantity', 'Total Amount (PKR)',
+          'Booking Status', 'Payment Status', 'Payment Method', 'Gateway / Bank Ref', 'Booking Date'
+        ];
+        const rows = filteredBookings.map(b => {
+          const meta = getPaymentStatusMeta(b);
+          return [
+            b.bookingRef || `EVL-${b.id}`,
+            b.customerName || '',
+            b.customerEmail || '',
+            b.customerPhone || '',
+            b.eventTitle || '',
+            b.showTitle || b.showDate || '',
+            b.quantity || 1,
+            b.totalAmount || 0,
+            b.status || '',
+            meta.key,
+            b.paymentMethod || '',
+            b.providerTransactionId || b.bankTransactionRef || '',
+            formatExportDate(b.createdAt)
+          ];
+        });
+        downloadCsvFile(`Admin_Orders_${cleanEvName}_${Date.now()}.csv`, headers, rows);
+        showSuccess('Orders Exported (CSV) 📥', `Successfully exported ${filteredBookings.length} order(s).`);
+      }
+    } finally {
+      setExportingCsv(false);
+    }
   };
 
   return (
@@ -230,12 +277,12 @@ export default function AdminBookingsTab({
           <SearchableSelect
             value={bookingStatusFilter}
             onChange={e => setBookingStatusFilter(e.target.value)}
-            options={['All', 'Paid', 'Pending', 'Confirmed', 'Cancelled']}
+            options={['All', 'Paid', 'Pending Verification', 'Awaiting Payment', 'Failed', 'Expired', 'Cancelled', 'Refunded']}
             placeholder="All Statuses"
           />
         </div>
 
-        {/* Export Buttons */}
+        {/* Export Button */}
         <div>
           <label style={{ display: 'block', fontSize: '0.75rem', color: '#94a3b8', marginBottom: '0.25rem', fontWeight: 600 }}>
             Export Bookings
@@ -243,21 +290,13 @@ export default function AdminBookingsTab({
           <div style={{ display: 'flex', gap: '0.4rem' }}>
             <button
               type="button"
-              onClick={() => handleExportAdminOrders('csv')}
-              className="btn btn-secondary"
-              style={{ flex: 1, fontSize: '0.8rem', padding: '0.52rem 0.6rem', borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem' }}
-              title="Export filtered orders to CSV"
-            >
-              <Download size={14} color="#2dd4bf" /> CSV
-            </button>
-            <button
-              type="button"
-              onClick={() => handleExportAdminOrders('excel')}
+              disabled={exportingCsv}
+              onClick={handleExportAdminOrders}
               className="btn btn-primary"
               style={{ flex: 1, fontSize: '0.8rem', padding: '0.52rem 0.6rem', borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem' }}
-              title="Export filtered orders to Excel (.xls)"
+              title="Export filtered orders to Excel-safe CSV"
             >
-              <FileSpreadsheet size={14} /> Excel
+              <Download size={14} /> {exportingCsv ? 'Exporting...' : 'Export CSV / Excel'}
             </button>
           </div>
         </div>
@@ -361,6 +400,10 @@ export default function AdminBookingsTab({
                   }
                 }
 
+                const statusMeta = getPaymentStatusMeta(b);
+                const isPaid = statusMeta.isPaid;
+                const isPayPro = String(b.paymentMethod || '').toLowerCase() === 'paypro';
+
                 const ticketObj = {
                   ticketId: b.bookingRef || `EVL-${b.id}`,
                   eventTitle: b.eventTitle || matchedEvent.title || 'Live Concert Experience',
@@ -376,12 +419,10 @@ export default function AdminBookingsTab({
                   phone: b.customerPhone || '',
                   seats: b.seats || (b.selectedSeatIds ? b.selectedSeatIds.map(id => ({ label: `Seat ${id}` })) : [{ label: `${b.quantity || 1} Ticket Pass` }]),
                   paymentMethod: b.paymentMethod || 'Direct Bank Transfer',
-                  paymentStatus: (b.paymentStatus === 'Paid' || b.paymentStatus === 'PAID' || b.paymentStatus === 1 || b.status === 'Confirmed') ? 'Paid' : 'Pending',
-                  totalPaid: b.totalAmount || 1500,
+                  paymentStatus: statusMeta.key,
+                  totalPaid: b.totalAmount || 0,
                   bookingTime: b.createdAt ? new Date(b.createdAt).toLocaleDateString('en-US') : ''
                 };
-
-                const isPaid = ticketObj.paymentStatus === 'Paid';
 
                 return (
                   <tr key={b.id} style={{ borderBottom: '1px solid rgba(255, 255, 255, 0.04)' }}>
@@ -409,9 +450,17 @@ export default function AdminBookingsTab({
 
                     <td style={{ padding: '1rem' }}>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-                        <span className="badge" style={{ backgroundColor: isPaid ? 'rgba(13, 148, 136, 0.2)' : 'rgba(245, 158, 11, 0.2)', color: isPaid ? '#2dd4bf' : '#fbbf24', fontWeight: 800, width: 'fit-content' }}>
-                          {isPaid ? 'Paid & Confirmed ✓' : (b.bankTransactionRef ? 'Pending Verification ⏳' : 'Unpaid')}
+                        <span className="badge" style={{ backgroundColor: statusMeta.bg, color: statusMeta.color, fontWeight: 800, width: 'fit-content' }}>
+                          {statusMeta.label}
                         </span>
+                        <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>
+                          Via {isPayPro ? 'PayPro' : (b.paymentMethod || 'Bank Transfer')}
+                        </div>
+                        {b.providerTransactionId && (
+                          <div style={{ fontSize: '0.72rem', color: '#38bdf8', fontWeight: 600 }}>
+                            PayPro ID: {b.providerTransactionId}
+                          </div>
+                        )}
                         {b.bankTransactionRef && (
                           <div style={{ fontSize: '0.72rem', color: '#2dd4bf', fontWeight: 600 }}>
                             TID: {b.bankTransactionRef}
@@ -509,7 +558,20 @@ export default function AdminBookingsTab({
                           </button>
                         )}
 
-                        {!isPaid && (
+                        {!isPaid && isPayPro && (
+                          <button
+                            type="button"
+                            disabled={syncingBookingRef === ticketObj.ticketId}
+                            onClick={() => handleSyncPayProStatus(ticketObj.ticketId)}
+                            style={{ padding: '0.4rem 0.75rem', background: 'rgba(56, 189, 248, 0.18)', border: '1px solid rgba(56, 189, 248, 0.45)', borderRadius: '6px', color: '#38bdf8', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.3rem' }}
+                            title="Reconcile live payment status directly with PayPro"
+                          >
+                            <RefreshCw size={13} className={syncingBookingRef === ticketObj.ticketId ? 'animate-spin' : ''} />
+                            {syncingBookingRef === ticketObj.ticketId ? 'Syncing...' : 'Sync PayPro'}
+                          </button>
+                        )}
+
+                        {!isPaid && !isPayPro && (
                           <>
                             <button
                               type="button"

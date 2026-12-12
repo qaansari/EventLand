@@ -86,7 +86,8 @@ public interface IAdminService
     Task<bool> DeleteSeatingZoneAsync(int id);
 
     // --- Bookings CRUD ---
-    Task<PagedResult<BookingDto>> GetBookingsAsync(int? eventId, string? search, int pageNumber = 1, int pageSize = 10, int? organizerId = null);
+    Task<PagedResult<BookingDto>> GetBookingsAsync(int? eventId, string? search, int pageNumber = 1, int pageSize = 10, int? organizerId = null, string? paymentStatus = null, bool paidOnly = false);
+    Task<List<BookingDto>> GetBookingsForExportAsync(int? eventId, string? search, int? organizerId = null, string? paymentStatus = null, bool paidOnly = false, CancellationToken cancellationToken = default);
     Task<BookingDto?> GetBookingByIdAsync(int id, int? organizerId = null);
     Task<BookingDto> UpdateBookingStatusAsync(int id, UpdateBookingStatusDto dto, int? organizerId = null);
     Task<bool> DeleteBookingAsync(int id);

@@ -39,7 +39,11 @@ public record BookingDto(
     string? EventVenue = null,
     decimal SubtotalAmount = 0m,
     decimal PlatformFee = 0m,
-    decimal PaymentProcessingFee = 0m
+    decimal PaymentProcessingFee = 0m,
+    bool IsCheckedIn = false,
+    DateTimeOffset? CheckedInAt = null,
+    string? ScanState = null,
+    string? ProviderTransactionId = null
 );
 
 public record CreateBookingDto(

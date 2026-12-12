@@ -1942,15 +1942,19 @@ public class AdminService : IAdminService
     }
 
     // --- Bookings CRUD ---
-    public async Task<PagedResult<BookingDto>> GetBookingsAsync(int? eventId, string? search, int pageNumber = 1, int pageSize = 10, int? organizerId = null)
+    private IQueryable<Booking> BuildBookingsQuery(
+        int? eventId,
+        string? search,
+        int? organizerId,
+        string? paymentStatus,
+        bool paidOnly)
     {
-        pageNumber = Math.Max(1, pageNumber);
-        pageSize = Math.Clamp(pageSize, 1, 100);
-
         var query = _context.Bookings.AsNoTracking()
+            .AsSplitQuery()
             .Include(b => b.Event)
             .Include(b => b.TicketTier)
             .Include(b => b.BookingSeats).ThenInclude(bs => bs.Seat)
+            .Include(b => b.PaymentTransactions)
             .Where(b => !b.IsDeleted);
 
         if (organizerId.HasValue && organizerId.Value > 0)
@@ -1959,27 +1963,88 @@ public class AdminService : IAdminService
         if (eventId.HasValue && eventId.Value > 0)
             query = query.Where(b => b.EventId == eventId.Value);
 
+        if (paidOnly)
+        {
+            query = query.Where(b =>
+                b.PaymentStatus == PaymentStatus.Paid &&
+                b.State == BookingState.Confirmed);
+        }
+        else if (!string.IsNullOrWhiteSpace(paymentStatus) &&
+                 !string.Equals(paymentStatus, "All", StringComparison.OrdinalIgnoreCase))
+        {
+            var normalized = paymentStatus.Trim();
+            if (string.Equals(normalized, "Cancelled", StringComparison.OrdinalIgnoreCase))
+            {
+                query = query.Where(b => b.State == BookingState.Cancelled || b.Status == BookingStatus.Cancelled);
+            }
+            else if (string.Equals(normalized, "AwaitingPayment", StringComparison.OrdinalIgnoreCase))
+            {
+                query = query.Where(b => b.PaymentStatus == PaymentStatus.Pending && b.State != BookingState.Cancelled && b.State != BookingState.Expired);
+            }
+            else if (Enum.TryParse<PaymentStatus>(normalized, true, out var parsedPaymentStatus))
+            {
+                query = query.Where(b => b.PaymentStatus == parsedPaymentStatus);
+            }
+        }
+
         if (!string.IsNullOrWhiteSpace(search))
             query = query.Where(b => b.BookingRef.Contains(search) || b.CustomerEmail.Contains(search) || b.CustomerName.Contains(search));
 
+        return query;
+    }
+
+    public async Task<PagedResult<BookingDto>> GetBookingsAsync(
+        int? eventId,
+        string? search,
+        int pageNumber = 1,
+        int pageSize = 10,
+        int? organizerId = null,
+        string? paymentStatus = null,
+        bool paidOnly = false)
+    {
+        pageNumber = Math.Max(1, pageNumber);
+        pageSize = Math.Clamp(pageSize, 1, 100);
+
+        var query = BuildBookingsQuery(eventId, search, organizerId, paymentStatus, paidOnly);
+
         var totalCount = await query.CountAsync();
 
-        var items = await query
-            .OrderByDescending(b => b.CreatedAt)
+        var entities = await query
+            .OrderByDescending(b => b.Id)
             .Skip((pageNumber - 1) * pageSize)
             .Take(pageSize)
-            .Select(b => MapBookingToDto(b))
             .ToListAsync();
 
+        var items = entities.Select(MapBookingToDto).ToList();
+
         return new PagedResult<BookingDto>(items, totalCount, pageNumber, pageSize);
+    }
+
+    public async Task<List<BookingDto>> GetBookingsForExportAsync(
+        int? eventId,
+        string? search,
+        int? organizerId = null,
+        string? paymentStatus = null,
+        bool paidOnly = false,
+        CancellationToken cancellationToken = default)
+    {
+        var query = BuildBookingsQuery(eventId, search, organizerId, paymentStatus, paidOnly);
+
+        var entities = await query
+            .OrderByDescending(b => b.Id)
+            .ToListAsync(cancellationToken);
+
+        return entities.Select(MapBookingToDto).ToList();
     }
 
     public async Task<BookingDto?> GetBookingByIdAsync(int id, int? organizerId = null)
     {
         var b = await _context.Bookings.AsNoTracking()
+            .AsSplitQuery()
             .Include(x => x.Event)
             .Include(x => x.TicketTier)
             .Include(x => x.BookingSeats).ThenInclude(bs => bs.Seat)
+            .Include(x => x.PaymentTransactions)
             .FirstOrDefaultAsync(x => x.Id == id && (!organizerId.HasValue || (x.Event != null && x.Event.OrganizerId == organizerId.Value)) && !x.IsDeleted);
         if (b is null) return null;
         return MapBookingToDto(b);
@@ -2166,7 +2231,21 @@ public class AdminService : IAdminService
         b.SenderBankName,
         b.SenderAccountLast4,
         b.VerifiedAt,
-        b.PaymentExpiresAt
+        b.PaymentExpiresAt,
+        b.Event != null ? FileUrlHelper.FormatEventBannerUrl(b.Event.Banner) : null,
+        b.Event != null && b.Event.Venue != null ? b.Event.Venue.Name : null,
+        b.SubtotalAmount,
+        b.PlatformFee,
+        b.PaymentProcessingFee,
+        b.IsCheckedIn,
+        b.CheckedInAt,
+        b.ScanState.ToString(),
+        b.PaymentTransactions != null
+            ? b.PaymentTransactions
+                .OrderByDescending(pt => pt.CreatedAt)
+                .Select(pt => pt.ProviderTransactionId)
+                .FirstOrDefault()
+            : null
     );
 
     public async Task<bool> DeleteBookingAsync(int id)

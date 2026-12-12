@@ -13,8 +13,11 @@ using EventLand.Application.Dtos;
 using EventLand.Application.Interfaces;
 using EventLand.Domain.Entities;
 using EventLand.Domain.Enums;
+using EventLand.Domain.Exceptions;
+using EventLand.Domain.StateMachines;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using EventLand.Modules.PayPro.Entities;
@@ -33,6 +36,7 @@ public class PayProService : IPayProService
     private readonly ICacheService? _cacheService;
     private readonly INotificationService _notificationService;
     private readonly ILogger<PayProService> _logger;
+    private readonly IHostEnvironment? _hostEnvironment;
 
     public PayProService(
         IPayProClient payProClient,
@@ -41,7 +45,8 @@ public class PayProService : IPayProService
         IPayProDbContext payProDbContext,
         INotificationService notificationService,
         ILogger<PayProService> logger,
-        ICacheService? cacheService = null)
+        ICacheService? cacheService = null,
+        IHostEnvironment? hostEnvironment = null)
     {
         _payProClient = payProClient;
         _optionsMonitor = optionsMonitor;
@@ -50,9 +55,11 @@ public class PayProService : IPayProService
         _notificationService = notificationService;
         _logger = logger;
         _cacheService = cacheService;
+        _hostEnvironment = hostEnvironment;
     }
 
     private PayProOptions CurrentOptions => _optionsMonitor.CurrentValue;
+    private bool AllowDemoBypass => CurrentOptions.IsDemo && (_hostEnvironment is null || !_hostEnvironment.IsProduction());
 
     /// <inheritdoc />
     public async Task<CreatePaymentResponseDto> CreatePaymentAsync(
@@ -387,20 +394,51 @@ public class PayProService : IPayProService
                 $"Amount paid ({ipnDto.AmountPaid}) is less than required amount ({booking.TotalAmount}).");
         }
 
-        // Verify status server-side
+        // Verify status server-side against PayPro API (never bypass in Production)
         var statusResult = await _payProClient.QueryOrderStatusAsync(
             orderNumber: booking.BookingRef,
             payProId: ipnDto.InvoiceId,
             cancellationToken: cancellationToken);
 
-        if (!statusResult.IsSuccess && !CurrentOptions.IsDemo)
+        if (!statusResult.IsSuccess)
         {
-            _logger.LogError("PayPro IPN callback rejected: Remote status query failed for Order {OrderNumber}.", booking.BookingRef);
-            return new PayProIpnResponseDto(false, "VERIFICATION_FAILED", "Upstream payment provider verification failed.");
+            if (!AllowDemoBypass)
+            {
+                _logger.LogError("PayPro IPN callback rejected: Remote status query failed for Order {OrderNumber}.", booking.BookingRef);
+                return new PayProIpnResponseDto(false, "VERIFICATION_FAILED", "Upstream payment provider verification failed.");
+            }
+        }
+        else
+        {
+            var remoteStatus = statusResult.Status?.Trim().ToUpperInvariant() ?? "UNKNOWN";
+            if (remoteStatus is not ("PAID" or "SETTLED" or "SUCCESS"))
+            {
+                _logger.LogWarning("PayPro IPN rejected for Booking {BookingRef}: PayPro remote status is '{RemoteStatus}', not PAID.",
+                    booking.BookingRef, remoteStatus);
+                return new PayProIpnResponseDto(false, "PAYMENT_NOT_CONFIRMED",
+                    $"PayPro remote verification returned status '{remoteStatus}'.");
+            }
+
+            if (statusResult.AmountPaid > 0 && statusResult.AmountPaid < booking.TotalAmount)
+            {
+                _logger.LogError("PayPro IPN rejected for Booking {BookingRef}: remote AmountPaid {Paid} < TotalAmount {Total}.",
+                    booking.BookingRef, statusResult.AmountPaid, booking.TotalAmount);
+                return new PayProIpnResponseDto(false, "AMOUNT_MISMATCH",
+                    $"Verified PayPro amount ({statusResult.AmountPaid}) is less than required amount ({booking.TotalAmount}).");
+            }
+        }
+
+        if (booking.State is BookingState.Expired or BookingState.Cancelled or BookingState.Rejected or BookingState.Refunded)
+        {
+            _logger.LogCritical(
+                "LATE_PAYMENT_ANOMALY: PayPro confirmed payment for Booking {BookingRef} currently in state {State}. Manual refund or re-allocation required.",
+                booking.BookingRef, booking.State);
+            return new PayProIpnResponseDto(false, "LATE_PAYMENT_REQUIRES_REVIEW",
+                $"Booking '{booking.BookingRef}' is in '{booking.State}' state and cannot be auto-confirmed.");
         }
 
         var tx = booking.PaymentTransactions.FirstOrDefault(pt => pt.ProviderTransactionId == ipnDto.InvoiceId || pt.ProviderOrderId == booking.BookingRef);
-        await ApplySuccessfulPaymentAsync(booking, tx, ipnDto.PaymentDate ?? DateTimeOffset.UtcNow, cancellationToken);
+        await ApplySuccessfulPaymentAsync(booking, tx, statusResult.DatePaid ?? ipnDto.PaymentDate ?? DateTimeOffset.UtcNow, cancellationToken);
 
         return new PayProIpnResponseDto(true, "PAID", "Payment confirmed and tickets issued successfully.");
     }
@@ -420,10 +458,21 @@ public class PayProService : IPayProService
 
         if (!result.IsSuccess)
         {
-            return CurrentOptions.IsDemo; // In demo test mode, allow verification to proceed
+            return AllowDemoBypass;
         }
 
-        return result.Status is "PAID" or "SETTLED" or "SUCCESS";
+        var remoteStatus = result.Status?.Trim().ToUpperInvariant() ?? "UNKNOWN";
+        if (remoteStatus is not ("PAID" or "SETTLED" or "SUCCESS"))
+            return false;
+
+        if (expectedAmount > 0 && result.AmountPaid > 0 && result.AmountPaid < expectedAmount)
+        {
+            _logger.LogError("VerifyInvoiceStatusAsync amount mismatch for Invoice {InvoiceId}: expected {Expected}, got {Paid}.",
+                invoiceId, expectedAmount, result.AmountPaid);
+            return false;
+        }
+
+        return true;
     }
 
     private async Task ApplySuccessfulPaymentAsync(
@@ -438,12 +487,44 @@ public class PayProService : IPayProService
             return;
         }
 
+        if (booking.State is BookingState.Expired or BookingState.Cancelled or BookingState.Rejected or BookingState.Refunded)
+        {
+            _logger.LogCritical(
+                "LATE_PAYMENT_ANOMALY: Refusing to auto-confirm Booking {BookingRef} in state {State}.",
+                booking.BookingRef, booking.State);
+            throw new InvalidStateTransitionException(
+                nameof(Booking),
+                booking.State.ToString(),
+                BookingState.Confirmed.ToString(),
+                BookingStateMachine.TriggerPayProSuccess,
+                $"Cannot confirm late PayPro payment for Booking '{booking.BookingRef}' in state '{booking.State}'.");
+        }
+
         booking.PayProSuccess(paidAt, "PayProService");
 
-        // Permanently lock seats to Booked
-        foreach (var bs in booking.BookingSeats)
+        // Permanently lock seats to Booked with atomic concurrency guard
+        var seatIds = booking.BookingSeats.Select(bs => bs.SeatId).ToList();
+        if (seatIds.Count > 0)
         {
-            bs.Seat?.Book(paidAt);
+            var bookedRows = await _context.Seats
+                .Where(s => seatIds.Contains(s.Id) && (s.Status == SeatStatus.Available || s.Status == SeatStatus.Reserved) && !s.IsDeleted)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(seat => seat.Status, SeatStatus.Booked)
+                    .SetProperty(seat => seat.State, SeatState.Booked)
+                    .SetProperty(seat => seat.UpdatedAt, paidAt), cancellationToken);
+
+            if (bookedRows != seatIds.Count)
+            {
+                throw new SeatAlreadyBookedException(
+                    booking.EventId,
+                    seatIds,
+                    $"One or more seats for booking '{booking.BookingRef}' were already booked by another transaction.");
+            }
+
+            foreach (var bs in booking.BookingSeats)
+            {
+                bs.Seat?.Book(paidAt);
+            }
         }
 
         if (tx != null)
@@ -467,7 +548,16 @@ public class PayProService : IPayProService
             });
         }
 
-        var seatIds = booking.BookingSeats.Select(bs => bs.SeatId).ToList();
+        // Keep PayPro module Order table synchronized with Booking payment state
+        var payProOrder = await _payProDbContext.Orders
+            .FirstOrDefaultAsync(o => o.OrderNumber == booking.BookingRef || (booking.Id > 0 && o.BookingId == booking.Id), cancellationToken);
+        if (payProOrder != null &&
+            payProOrder.Status != Modules.PayPro.Entities.OrderStatus.Paid &&
+            payProOrder.Status != Modules.PayPro.Entities.OrderStatus.Blocked)
+        {
+            payProOrder.MarkPaid(booking.TotalAmount, booking.PaymentMethod.ToString(), paidAt.UtcDateTime, DateTime.UtcNow);
+        }
+
         if (seatIds.Any() && _cacheService != null)
         {
             await _cacheService.ReleaseSeatsAsync(booking.EventId, seatIds, null);
@@ -475,6 +565,10 @@ public class PayProService : IPayProService
         }
 
         await _context.SaveChangesAsync(cancellationToken);
+        if (!ReferenceEquals(_context, _payProDbContext))
+        {
+            await _payProDbContext.SaveChangesAsync(cancellationToken);
+        }
 
         _logger.LogInformation("Payment confirmed and applied for Booking {BookingRef}. PaymentStatus=Paid, BookingStatus=Confirmed.", booking.BookingRef);
 

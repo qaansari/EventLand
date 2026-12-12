@@ -1,5 +1,6 @@
 namespace EventLand.Api.Controllers.Admin;
 
+using System.Text;
 using EventLand.Api.Extensions;
 using EventLand.Application.Common;
 using EventLand.Application.Dtos;
@@ -26,11 +27,101 @@ public class AdminBookingsController : ControllerBase
         [FromQuery] int? eventId,
         [FromQuery] string? search,
         [FromQuery] int pageNumber = 1,
-        [FromQuery] int pageSize = 10)
+        [FromQuery] int pageSize = 10,
+        [FromQuery] string? paymentStatus = null,
+        [FromQuery] bool paidOnly = false)
     {
-        int? organizerId = User.IsAdmin() ? null : User.GetOrganizerId();
-        var bookings = await _adminService.GetBookingsAsync(eventId, search, pageNumber, pageSize, organizerId);
+        bool isAdmin = User.IsAdmin();
+        int? organizerId = isAdmin ? null : User.GetOrganizerId();
+        if (!isAdmin && !organizerId.HasValue) return Forbid();
+
+        // Organizers may only ever view Paid + Confirmed bookings
+        bool enforcePaidOnly = !isAdmin || paidOnly;
+        string? effectiveStatusFilter = isAdmin ? paymentStatus : null;
+
+        var bookings = await _adminService.GetBookingsAsync(
+            eventId, search, pageNumber, pageSize, organizerId, effectiveStatusFilter, enforcePaidOnly);
         return Ok(bookings);
+    }
+
+    [HttpGet("export")]
+    [Produces("text/csv")]
+    public async Task<IActionResult> ExportBookings(
+        [FromQuery] int? eventId,
+        [FromQuery] string? search,
+        [FromQuery] string? paymentStatus = null,
+        [FromQuery] bool paidOnly = false,
+        CancellationToken cancellationToken = default)
+    {
+        bool isAdmin = User.IsAdmin();
+        int? organizerId = isAdmin ? null : User.GetOrganizerId();
+        if (!isAdmin && !organizerId.HasValue) return Forbid();
+
+        // Organizers may only ever export Paid + Confirmed bookings
+        bool enforcePaidOnly = !isAdmin || paidOnly;
+        string? effectiveStatusFilter = isAdmin ? paymentStatus : null;
+
+        var rows = await _adminService.GetBookingsForExportAsync(
+            eventId, search, organizerId, effectiveStatusFilter, enforcePaidOnly, cancellationToken);
+
+        var sb = new StringBuilder();
+        sb.AppendLine("BookingRef,CustomerName,CustomerEmail,CustomerPhone,EventTitle,TicketTier,Quantity,Seats,SubtotalPKR,PlatformFeePKR,ProcessingFeePKR,TotalAmountPKR,PaymentMethod,PaymentStatus,BookingStatus,GatewayRef,CheckInStatus,PaidAtUtc,CreatedAtUtc");
+
+        foreach (var b in rows)
+        {
+            var seats = b.SelectedSeats is { Count: > 0 }
+                ? string.Join("; ", b.SelectedSeats.Select(s => s.SeatLabel))
+                : "General Admission";
+            var gatewayRef = b.ProviderTransactionId ?? b.BankTransactionRef ?? "";
+            var checkInStatus = b.IsCheckedIn ? "Checked-in" : "Not Checked-in";
+
+            sb.AppendLine(string.Join(",",
+                EscapeCsvCell(b.BookingRef),
+                EscapeCsvCell(b.CustomerName),
+                EscapeCsvCell(b.CustomerEmail),
+                EscapeCsvCell(b.CustomerPhone),
+                EscapeCsvCell(b.EventTitle),
+                EscapeCsvCell(b.TicketTierName),
+                EscapeCsvCell(b.Quantity.ToString()),
+                EscapeCsvCell(seats),
+                EscapeCsvCell(b.SubtotalAmount.ToString("0.00")),
+                EscapeCsvCell(b.PlatformFee.ToString("0.00")),
+                EscapeCsvCell(b.PaymentProcessingFee.ToString("0.00")),
+                EscapeCsvCell(b.TotalAmount.ToString("0.00")),
+                EscapeCsvCell(b.PaymentMethod),
+                EscapeCsvCell(b.PaymentStatus),
+                EscapeCsvCell(b.Status),
+                EscapeCsvCell(gatewayRef),
+                EscapeCsvCell(checkInStatus),
+                EscapeCsvCell(b.PaidAt?.ToString("O") ?? ""),
+                EscapeCsvCell(b.CreatedAt.ToString("O"))
+            ));
+        }
+
+        var bom = Encoding.UTF8.GetPreamble();
+        var body = Encoding.UTF8.GetBytes(sb.ToString());
+        var payload = new byte[bom.Length + body.Length];
+        Buffer.BlockCopy(bom, 0, payload, 0, bom.Length);
+        Buffer.BlockCopy(body, 0, payload, bom.Length, body.Length);
+
+        var scopeLabel = enforcePaidOnly ? "paid_tickets" : "all_bookings";
+        var fileName = $"eventland_{scopeLabel}_{DateTime.UtcNow:yyyyMMdd_HHmm}.csv";
+        return File(payload, "text/csv; charset=utf-8", fileName);
+    }
+
+    private static string EscapeCsvCell(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return "\"\"";
+
+        // Neutralize Excel/Sheets formula injection (=, +, -, @, tab, CR)
+        var sanitized = value;
+        if (sanitized[0] is '=' or '+' or '-' or '@' or '\t' or '\r')
+        {
+            sanitized = "'" + sanitized;
+        }
+
+        return $"\"{sanitized.Replace("\"", "\"\"")}\"";
     }
 
     [HttpGet("{id:int}")]
@@ -46,6 +137,7 @@ public class AdminBookingsController : ControllerBase
     }
 
     [HttpPut("{id:int}/status")]
+    [Authorize(Policy = AppPolicies.RequireAdmin)]
     public async Task<ActionResult<BookingDto>> UpdateBookingStatus(int id, [FromBody] UpdateBookingStatusDto dto)
     {
         int? scopedOrgId = User.IsAdmin() ? null : User.GetOrganizerId();
@@ -61,6 +153,10 @@ public class AdminBookingsController : ControllerBase
             return NotFound(new { message = ex.Message });
         }
         catch (InvalidStateTransitionException ex)
+        {
+            return Conflict(new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
         {
             return Conflict(new { message = ex.Message });
         }

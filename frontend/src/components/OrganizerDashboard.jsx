@@ -26,22 +26,40 @@ import {
 import { useToast } from '../context/ToastContext';
 import SearchableSelect from './SearchableSelect';
 import { adminApi } from '../services/api';
+import { downloadCsvFile, formatExportDate, triggerBlobDownload } from '../utils/exportUtils';
+
+const isPaidConfirmedBooking = (b) => {
+  const pay = String(b?.paymentStatus ?? '').trim().toLowerCase();
+  const st = String(b?.status ?? '').trim().toLowerCase();
+  return (pay === 'paid' || b?.paymentStatus === 1) && st === 'confirmed';
+};
 
 export default function OrganizerDashboard({ events, onNavigateToCreate, onSelectEvent, currentUser = null }) {
   const { showSuccess, showError, showInfo } = useToast();
   const [activeTab, setActiveTab] = useState('my-events'); // 'my-events', 'promos', 'roster', 'scanner', 'payouts'
 
-  // Fetch real bookings for organizer/admin roles
+  // Fetch real paid & confirmed bookings for organizer/admin roles
   const [bookings, setBookings] = useState([]);
-  useEffect(() => {
-    if (currentUser && (currentUser.role === 'organizer' || currentUser.role === 'admin')) {
-      adminApi.bookings.getAll(1, 50)
-        .then(res => setBookings(res.items || res || []))
-        .catch(err => {
-          console.warn('Could not load organizer bookings from backend:', err);
-          setBookings([]);
-        });
+  const [loadingBookings, setLoadingBookings] = useState(false);
+
+  const fetchOrganizerBookings = async () => {
+    if (!currentUser || (currentUser.role !== 'organizer' && currentUser.role !== 'admin')) return;
+    setLoadingBookings(true);
+    try {
+      const res = await adminApi.bookings.getAll(1, 100, null, null, { paidOnly: true });
+      const items = res.items || res || [];
+      setBookings(items.filter(isPaidConfirmedBooking));
+    } catch (err) {
+      console.warn('Could not load organizer bookings from backend:', err);
+      setBookings([]);
+    } finally {
+      setLoadingBookings(false);
     }
+  };
+
+  useEffect(() => {
+    fetchOrganizerBookings();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser]);
 
   // --- PROMO CODE MANAGER STATE ---
@@ -90,20 +108,14 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
     showInfo('Status Updated', 'Promo code status toggled.');
   };
 
-  // --- ATTENDEE ROSTER STATE ---
+  // --- ATTENDEE ROSTER STATE (Paid & Confirmed Tickets Only) ---
   const [rosterEventFilter, setRosterEventFilter] = useState('All Events');
   const [rosterSearch, setRosterSearch] = useState('');
-  const [sampleRoster] = useState([
-    { id: 'EVL-100001', name: 'Qamar Ansari', email: 'qamar@example.com', phone: '0300 1234567', cnic: '42101-1234567-1', event: 'Garbar Family Comedy', tier: 'VIP Pass', seat: 'Zone A - Row 1 - Seat 14', status: 'Checked-in', checkedInAt: '07:45 PM' },
-    { id: 'EVL-100002', name: 'Sarah Khan', email: 'sarah.k@example.com', phone: '0312 9876543', cnic: '42201-9876543-2', event: 'Rangrez Bazaar 2026', tier: 'General Admission', seat: 'Zone B - Seat 42', status: 'Pending Entry', checkedInAt: '-' },
-    { id: 'EVL-100003', name: 'Tariq Mehmood', email: 'tariq@example.com', phone: '0333 4567890', cnic: '42301-4567890-3', event: 'First Light - Axwell', tier: 'VVIP Table Pass', seat: 'Table #4', status: 'Checked-in', checkedInAt: '08:12 PM' },
-    { id: 'EVL-100004', name: 'Ayesha Malik', email: 'ayesha.m@example.com', phone: '0345 1122334', cnic: '42101-1122334-4', event: 'Garbar Family Comedy', tier: 'Standard Pass', seat: 'Zone C - Seat 105', status: 'Pending Entry', checkedInAt: '-' },
-    { id: 'EVL-100005', name: 'Bilal Ahmed', email: 'bilal@example.com', phone: '0301 5566778', cnic: '42201-5566778-5', event: 'First Light - Axwell', tier: 'VIP Pass', seat: 'Zone A - Seat 22', status: 'Checked-in', checkedInAt: '08:30 PM' }
-  ]);
 
   const rosterData = useMemo(() => {
-    if (bookings && bookings.length > 0) {
-      return bookings.map(b => ({
+    return bookings
+      .filter(isPaidConfirmedBooking)
+      .map(b => ({
         id: b.bookingRef || `EVL-${b.id}`,
         name: b.customerName || 'Anonymous Attendee',
         email: b.customerEmail || '—',
@@ -114,12 +126,12 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
         seat: b.selectedSeats && b.selectedSeats.length > 0
           ? b.selectedSeats.map(s => s.seatLabel || `R${s.seatRow}C${s.seatCol}`).join(', ')
           : 'General Admission',
-        status: b.status === 'Confirmed' || b.paymentStatus === 'Paid' ? 'Checked-in' : (b.status || 'Pending Entry'),
-        checkedInAt: b.paidAt ? new Date(b.paidAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : (b.createdAt ? new Date(b.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—')
+        status: b.isCheckedIn ? 'Checked-in' : 'Not Checked-in',
+        checkedInAt: b.checkedInAt
+          ? new Date(b.checkedInAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          : '—'
       }));
-    }
-    return sampleRoster;
-  }, [bookings, sampleRoster]);
+  }, [bookings]);
 
   const filteredRoster = rosterData.filter(item => {
     const matchesEvent = rosterEventFilter === 'All Events' || item.event === rosterEventFilter;
@@ -129,15 +141,14 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
   });
 
   const handleExportCSV = (eventName = 'All_Events') => {
-    const headers = 'Ticket ID,Attendee Name,Email,Phone,CNIC,Event,Tier,Seat,CheckIn Status,Time\n';
-    const rows = filteredRoster.map(r => `"${r.id}","${r.name}","${r.email}","${r.phone}","${r.cnic}","${r.event}","${r.tier}","${r.seat}","${r.status}","${r.checkedInAt}"`).join('\n');
-    const blob = new Blob([headers + rows], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Attendee_Roster_${eventName}.csv`;
-    a.click();
-    showSuccess('CSV Roster Downloaded 📥', `Exported ${filteredRoster.length} attendee entries.`);
+    if (filteredRoster.length === 0) {
+      showError('Export Empty', 'No paid attendees found for the selected filter.');
+      return;
+    }
+    const headers = ['Ticket ID', 'Attendee Name', 'Email', 'Phone', 'CNIC', 'Event', 'Tier', 'Seat', 'Check-In Status', 'Check-In Time'];
+    const rows = filteredRoster.map(r => [r.id, r.name, r.email, r.phone, r.cnic, r.event, r.tier, r.seat, r.status, r.checkedInAt]);
+    downloadCsvFile(`EventLand_Paid_Roster_${eventName}_${Date.now()}.csv`, headers, rows);
+    showSuccess('Manifest Exported (CSV) 📥', `Exported ${filteredRoster.length} paid attendee(s).`);
   };
 
   // --- SCANNER SIMULATOR STATE ---
@@ -156,14 +167,13 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
       setScanResult({ valid: false, message: '❌ INVALID / EXPIRED PASS - Pass reference not found!' });
       showError('Invalid Ticket ❌', 'Ticket pass reference invalid or expired.');
     } else {
-      const ticketRef = scanTicketInput.toUpperCase();
-      const match = sampleRoster.find(r => r.id === ticketRef) || {
-        id: ticketRef,
-        name: 'Validated Attendee',
-        event: 'Rangrez Bazaar 2026',
-        tier: 'VIP Pass',
-        seat: 'Zone A - Reserved'
-      };
+      const ticketRef = scanTicketInput.trim().toUpperCase();
+      const match = rosterData.find(r => r.id.toUpperCase() === ticketRef);
+      if (!match) {
+        setScanResult({ valid: false, message: '❌ INVALID / UNPAID PASS - Paid ticket reference not found!' });
+        showError('Invalid Ticket ❌', `Paid ticket #${ticketRef} not found.`);
+        return;
+      }
       setScanResult({
         valid: true,
         ticketId: match.id,
@@ -220,7 +230,7 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
       return false;
     });
 
-    return filtered.length > 0 ? filtered : events;
+    return filtered;
   }, [events, currentUser]);
 
   // Cascading Filter Bar State (Default: 'All Events' and 'All Shows' to load all data by default)
@@ -245,16 +255,16 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
     setSelectedShowSlot('All Shows'); // Automatically reset show slot cascading dropdown on event change
   };
 
-  // Scope bookings to organizer's events
+  // Scope bookings strictly to Paid & Confirmed tickets for organizer's events
   const organizerBookings = useMemo(() => {
-    if (!currentUser || currentUser.role === 'admin') return bookings;
+    const paidBookings = bookings.filter(isPaidConfirmedBooking);
+    if (!currentUser || currentUser.role === 'admin') return paidBookings;
     const orgEventIds = new Set(organizerEvents.map(e => String(e.id)));
     const orgEventTitles = new Set(organizerEvents.map(e => (e.title || '').toLowerCase()));
-    const matched = bookings.filter(b => 
-      orgEventIds.has(String(b.eventId)) || 
+    return paidBookings.filter(b =>
+      orgEventIds.has(String(b.eventId)) ||
       orgEventTitles.has((b.eventTitle || '').toLowerCase())
     );
-    return matched.length > 0 ? matched : bookings;
   }, [bookings, organizerEvents, currentUser]);
 
   // Filtered orders reactive to Event, Show Slot, Status, and Search query
@@ -298,71 +308,66 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
     });
   }, [organizerBookings, selectedEventId, selectedShowSlot, selectedStatus, orderSearchQuery, currentSelectedEvent]);
 
-  // Dynamic live KPI calculations across the filtered data (or all events by default on load)
+  // Dynamic live KPI calculations across Paid & Confirmed tickets only
   const totalOrdersPlaced = filteredOrders.length;
   const totalTicketsSold = filteredOrders.reduce((sum, b) => sum + (Number(b.quantity) || 1), 0);
-  const totalRevenue = filteredOrders
-    .filter(b => b.paymentStatus === 'Paid' || b.paymentStatus === 'PAID' || b.paymentStatus === 1 || b.status === 'Confirmed' || !b.paymentStatus)
-    .reduce((sum, b) => sum + (Number(b.totalAmount) || 0), 0);
+  const grossTicketRevenue = filteredOrders.reduce((sum, b) => {
+    const sub = Number(b.subtotalAmount);
+    return sum + (sub > 0 ? sub : (Number(b.totalAmount) || 0));
+  }, 0);
+  const totalRevenue = filteredOrders.reduce((sum, b) => sum + (Number(b.totalAmount) || 0), 0);
 
-  // Export to CSV & Excel function
-  const handleExportOrders = (format = 'csv') => {
-    if (filteredOrders.length === 0) {
-      showError('Export Empty', 'No orders found for the selected Event & Show filter.');
+  // Export Paid & Confirmed Tickets to CSV/Excel-safe format (server-backed with client fallback)
+  const handleExportOrders = async () => {
+    const cleanEvName = selectedEventId !== 'All Events'
+      ? (currentSelectedEvent?.title || 'Event').replace(/[^a-zA-Z0-9]/g, '_')
+      : 'All_Events';
+
+    try {
+      const blob = await adminApi.bookings.exportCsv({
+        eventId: currentSelectedEvent?.id || null,
+        search: orderSearchQuery.trim() || null,
+        paidOnly: true
+      });
+      triggerBlobDownload(blob, `Organizer_Paid_Tickets_${cleanEvName}_${Date.now()}.csv`);
+      showSuccess('Paid Tickets Exported (CSV) 📥', 'Exported verified Paid & Confirmed tickets.');
       return;
+    } catch {
+      if (filteredOrders.length === 0) {
+        showError('Export Empty', 'No paid orders found for the selected Event & Show filter.');
+        return;
+      }
+
+      const headers = [
+        'Booking Ref', 'Customer Name', 'Customer Email', 'Customer Phone',
+        'Event Title', 'Show Slot', 'Ticket Tier', 'Seat Numbers',
+        'Quantity', 'Ticket Subtotal (PKR)', 'Total Paid (PKR)',
+        'Status', 'Payment Status', 'Payment Method', 'Booking Date'
+      ];
+
+      const rows = filteredOrders.map(b => [
+        b.bookingRef || `EVL-${b.id}`,
+        b.customerName || '',
+        b.customerEmail || '',
+        b.customerPhone || '',
+        b.eventTitle || '',
+        b.showTitle || b.showDate || '',
+        b.tierName || b.ticketTierName || '',
+        (b.selectedSeats && b.selectedSeats.length > 0
+          ? b.selectedSeats.map(s => s.seatLabel).join('; ')
+          : (b.seatNumbers || 'General Admission')),
+        b.quantity || 1,
+        Number(b.subtotalAmount) > 0 ? b.subtotalAmount : (b.totalAmount || 0),
+        b.totalAmount || 0,
+        b.status || '',
+        b.paymentStatus || '',
+        b.paymentMethod || '',
+        formatExportDate(b.createdAt)
+      ]);
+
+      downloadCsvFile(`Organizer_Paid_Tickets_${cleanEvName}_${Date.now()}.csv`, headers, rows);
+      showSuccess('Paid Tickets Exported (CSV) 📥', `Successfully exported ${filteredOrders.length} paid ticket order(s).`);
     }
-
-    const headers = [
-      'Booking Ref',
-      'Customer Name',
-      'Customer Email',
-      'Customer Phone',
-      'Event Title',
-      'Show Slot',
-      'Ticket Tier',
-      'Seat Numbers',
-      'Quantity',
-      'Unit Price (PKR)',
-      'Total Amount (PKR)',
-      'Status',
-      'Payment Status',
-      'Payment Method',
-      'Booking Date'
-    ];
-
-    const rows = filteredOrders.map(b => [
-      `"${(b.bookingRef || `EVL-${b.id}`).replace(/"/g, '""')}"`,
-      `"${(b.customerName || '').replace(/"/g, '""')}"`,
-      `"${(b.customerEmail || '').replace(/"/g, '""')}"`,
-      `"${(b.customerPhone || '').replace(/"/g, '""')}"`,
-      `"${(b.eventTitle || '').replace(/"/g, '""')}"`,
-      `"${(b.showTitle || b.showDate || '').replace(/"/g, '""')}"`,
-      `"${(b.tierName || b.ticketTierName || '').replace(/"/g, '""')}"`,
-      `"${((b.seats && Array.isArray(b.seats) ? b.seats.join('; ') : b.seatNumbers) || '').replace(/"/g, '""')}"`,
-      b.quantity || 1,
-      b.unitPrice || 0,
-      b.totalAmount || 0,
-      `"${(b.status || 'Confirmed').replace(/"/g, '""')}"`,
-      `"${(b.paymentStatus || 'Paid').replace(/"/g, '""')}"`,
-      `"${(b.paymentMethod || 'Online').replace(/"/g, '""')}"`,
-      `"${b.createdAt ? new Date(b.createdAt).toLocaleDateString() : ''}"`
-    ]);
-
-    const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\r\n');
-    const mimeType = format === 'excel' ? 'application/vnd.ms-excel;charset=utf-8;' : 'text/csv;charset=utf-8;';
-    const ext = format === 'excel' ? 'xls' : 'csv';
-    const blob = new Blob([csvContent], { type: mimeType });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    const cleanEvName = selectedEventId !== 'All Events' ? (currentSelectedEvent?.title || 'Event').replace(/[^a-zA-Z0-9]/g, '_') : 'All_Events';
-    link.download = `Organizer_Orders_${cleanEvName}_${Date.now()}.${ext}`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-
-    showSuccess(`Orders Exported (${ext.toUpperCase()}) 📥`, `Successfully exported ${filteredOrders.length} order(s).`);
   };
 
   return (
@@ -494,23 +499,24 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
           </div>
         </div>
 
-        {/* Export Order Buttons (CSV & Excel) */}
+        {/* Refresh & Export Paid Orders */}
         <div style={{ display: 'flex', gap: '0.5rem' }}>
           <button
-            onClick={() => handleExportOrders('csv')}
+            onClick={fetchOrganizerBookings}
+            disabled={loadingBookings}
             className="btn btn-secondary"
-            style={{ flex: 1, fontSize: '0.82rem', padding: '0.58rem 0.75rem', borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem' }}
-            title="Export filtered orders to CSV"
+            style={{ fontSize: '0.82rem', padding: '0.58rem 0.75rem', borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem' }}
+            title="Refresh paid ticket orders"
           >
-            <Download size={14} color="#2dd4bf" /> CSV
+            <RefreshCw size={14} className={loadingBookings ? 'animate-spin' : ''} />
           </button>
           <button
-            onClick={() => handleExportOrders('excel')}
+            onClick={handleExportOrders}
             className="btn btn-primary"
             style={{ flex: 1, fontSize: '0.82rem', padding: '0.58rem 0.75rem', borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem' }}
-            title="Export filtered orders to Excel (.xls)"
+            title="Export verified paid tickets to Excel-safe CSV"
           >
-            <FileSpreadsheet size={14} /> Excel
+            <Download size={14} /> Export Paid CSV / Excel
           </button>
         </div>
       </div>
@@ -569,10 +575,12 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
             </div>
           </div>
           <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '1.85rem', fontWeight: 900, color: '#34d399' }}>
-            PKR {totalRevenue.toLocaleString()}
+            PKR {grossTicketRevenue.toLocaleString()}
           </h2>
           <span style={{ fontSize: '0.78rem', color: '#2dd4bf', fontWeight: 600 }}>
-            {filteredOrders.length > 0 ? `Avg PKR ${Math.round(totalRevenue / Math.max(1, totalOrdersPlaced)).toLocaleString()} / order` : 'Zero pending claims'}
+            {filteredOrders.length > 0
+              ? `Gross Tickets • PKR ${totalRevenue.toLocaleString()} incl. fees`
+              : 'Paid & confirmed tickets only'}
           </span>
         </div>
 
@@ -655,11 +663,8 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
             </div>
 
             <div style={{ display: 'flex', gap: '0.5rem' }}>
-              <button onClick={() => handleExportOrders('csv')} className="btn btn-secondary" style={{ fontSize: '0.82rem', padding: '0.55rem 0.9rem' }}>
-                <Download size={14} color="#2dd4bf" /> Export CSV
-              </button>
-              <button onClick={() => handleExportOrders('excel')} className="btn btn-primary" style={{ fontSize: '0.82rem', padding: '0.55rem 0.9rem' }}>
-                <FileSpreadsheet size={14} /> Export Excel
+              <button onClick={handleExportOrders} className="btn btn-primary" style={{ fontSize: '0.82rem', padding: '0.55rem 0.9rem' }}>
+                <Download size={14} /> Export Paid CSV / Excel
               </button>
             </div>
           </div>
@@ -812,9 +817,9 @@ export default function OrganizerDashboard({ events, onNavigateToCreate, onSelec
               style={{ backgroundColor: '#16233f', color: '#fff', border: '1px solid rgba(13, 148, 136, 0.3)', borderRadius: '8px', padding: '0.6rem 1rem', fontSize: '0.88rem', outline: 'none' }}
             >
               <option value="All Events">All Events</option>
-              <option value="Garbar Family Comedy">Garbar Family Comedy</option>
-              <option value="Rangrez Bazaar 2026">Rangrez Bazaar 2026</option>
-              <option value="First Light - Axwell">First Light - Axwell</option>
+              {organizerEvents.map(ev => (
+                <option key={ev.id} value={ev.title}>{ev.title}</option>
+              ))}
             </select>
           </div>
 
