@@ -3,12 +3,15 @@ import { captchaApi } from '../services/api';
 
 const CaptchaContext = createContext(null);
 
-const DEFAULT_TEST_SITEKEY = '1x00000000000000000000AA'; // Cloudflare's official test sitekey
+const DEFAULT_TEST_SITEKEY = '1x00000000000000000000AA'; // Cloudflare's official test sitekey (dev only)
+const ENV_SITEKEY = (import.meta.env.VITE_TURNSTILE_SITE_KEY || '').trim();
 
 export function CaptchaProvider({ children }) {
-  const [siteKey, setSiteKey] = useState(DEFAULT_TEST_SITEKEY);
+  const [siteKey, setSiteKey] = useState(
+    ENV_SITEKEY || (import.meta.env.DEV ? DEFAULT_TEST_SITEKEY : '')
+  );
   const [isCaptchaEnabled, setIsCaptchaEnabled] = useState(true);
-  const [isReady, setIsReady] = useState(false);
+  const [isReady, setIsReady] = useState(Boolean(ENV_SITEKEY));
   const [captchaToken, setCaptchaTokenState] = useState(null);
   const [resetSignal, setResetSignal] = useState(0);
 

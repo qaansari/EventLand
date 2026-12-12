@@ -63,7 +63,7 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
   useEffect(() => {
     let active = true;
     setQuoteLoading(true);
-    paymentsApi.calculateQuote(subtotal, 'easypaisa_jazzcash')
+    paymentsApi.calculateQuote(subtotal, 'paypro')
       .then((quote) => {
         if (active && quote) setFeeQuote(quote);
       })
@@ -168,10 +168,6 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
         localStorage.setItem('last_event_title', event?.title || '');
       } catch { }
 
-      if (onBookingSuccess) {
-        onBookingSuccess(booking);
-      }
-
       if (onInvoiceCreated) {
         onInvoiceCreated({
           bookingRef: bookingRefToUse,
@@ -230,6 +226,20 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
       showError('Status Check Failed', err.message || 'Could not verify payment status.');
     }
   };
+
+  // Auto-open E-Ticket window once payment is confirmed
+  useEffect(() => {
+    if (state !== 'confirmed' || !onBookingSuccess) return undefined;
+    const bookingPayload = {
+      ...(createdBooking || context.booking),
+      status: 'Confirmed',
+      paymentStatus: 'Paid'
+    };
+    const timer = setTimeout(() => {
+      onBookingSuccess(bookingPayload);
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [state, createdBooking, context.booking, onBookingSuccess]);
 
   // Step tracker mapping (2-step direct PayPro checkout)
   const stepNumber = useMemo(() => {
@@ -607,15 +617,13 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
             {/* Live PayPro Status Tracker Widget */}
             <div style={{ marginBottom: '1.5rem', textAlign: 'left' }}>
               <PayProStatusTracker
-                orderNumber={context.voucherCode || payproResponse?.voucherCode || payproResponse?.invoiceId || createdBooking?.bookingRef || payproResponse?.bookingRef}
+                orderNumber={createdBooking?.bookingRef || context.booking?.bookingRef || context.voucherCode || payproResponse?.bookingRef}
                 click2PayUrl={payproResponse?.click2PayUrl || payproResponse?.paymentUrl || payproResponse?.connectUrl || context.paymentUrl}
+                maxPollAttempts={0}
                 onStatusChange={(statusRes) => {
                   if (statusRes && (statusRes.isPaid || statusRes.orderStatus === 'Paid' || statusRes.orderStatus === 'PAID')) {
                     dispatch({ type: 'STATUS_CHECKED', status: 'paid' });
                     showSuccess('Payment Confirmed! 🎉', 'Your payment was verified and tickets are confirmed!');
-                    if (onBookingSuccess) {
-                      onBookingSuccess({ ...(createdBooking || context.booking), status: 'Confirmed', paymentStatus: 'Paid' });
-                    }
                   }
                 }}
               />

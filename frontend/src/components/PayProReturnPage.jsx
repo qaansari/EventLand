@@ -155,30 +155,64 @@ export default function PayProReturnPage({
     }
   }, [fetchReceipt]);
 
-  // Polling with exponential backoff on pending_otc
+  // Visibility-aware polling with adaptive backoff on pending_otc
   useEffect(() => {
     if (viewState.type !== 'pending_otc' || !orderNumber) {
       if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
       return;
     }
 
-    if (pollCountRef.current >= 4) {
-      // Cease auto-polling after 4 attempts to avoid excess traffic
+    if (pollCountRef.current >= 20) {
       return;
     }
 
-    const delays = [4000, 8000, 16000, 30000];
-    const delay = delays[pollCountRef.current] || 30000;
+    const delays = [3000, 5000, 8000, 10000, 15000];
+    const delay = delays[Math.min(pollCountRef.current, delays.length - 1)];
 
     pollTimerRef.current = setTimeout(() => {
-      pollCountRef.current += 1;
-      fetchReceipt(orderNumber);
+      if (document.visibilityState !== 'hidden') {
+        pollCountRef.current += 1;
+        fetchReceipt(orderNumber);
+      }
     }, delay);
+
+    const handleResume = () => {
+      if (document.visibilityState !== 'hidden') {
+        fetchReceipt(orderNumber);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('focus', handleResume);
 
     return () => {
       if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('focus', handleResume);
     };
   }, [viewState.type, orderNumber, fetchReceipt]);
+
+  // Auto-open E-Ticket window once payment is confirmed on return page
+  useEffect(() => {
+    if (viewState.type !== 'paid' || !onViewTicket || !viewState.receipt?.ticketId) return undefined;
+    const receipt = viewState.receipt;
+    const timer = setTimeout(() => {
+      onViewTicket({
+        id: receipt.ticketId,
+        ticketId: receipt.ticketId,
+        ticketNumber: receipt.ticketNumber || receipt.bookingRef,
+        bookingRef: receipt.bookingRef,
+        eventTitle: receipt.eventTitle,
+        venueName: receipt.venueName,
+        paymentStatus: 'Paid',
+        status: 'Paid',
+        totalAmount: receipt.totalAmount,
+        qrCode: receipt.qrCode,
+        customerEmail: receipt.maskedEmail
+      });
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [viewState, onViewTicket]);
 
   const handleManualRecheck = () => {
     if (!orderNumber) return;

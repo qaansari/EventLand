@@ -394,6 +394,19 @@ app.UseStaticFiles(new StaticFileOptions
             ctx.Context.Response.Headers.Append("Cache-Control", "public,max-age=31536000,immutable");
         }
         ctx.Context.Response.Headers.Append("X-Content-Type-Options", "nosniff");
+
+        // Allow cross-origin canvas capture (e.g. E-Ticket PDF export) for static image assets
+        var ext = Path.GetExtension(ctx.File.Name);
+        if (ext.Equals(".jpg", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".jpeg", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".png", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".webp", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".gif", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".svg", StringComparison.OrdinalIgnoreCase))
+        {
+            ctx.Context.Response.Headers["Access-Control-Allow-Origin"] = "*";
+            ctx.Context.Response.Headers["Vary"] = "Origin";
+        }
     }
 });
 

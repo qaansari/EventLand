@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Download, CheckCircle2, ShieldCheck, ScanLine, RefreshCw } from 'lucide-react';
 import { useToast } from '../context/ToastContext';
-import { exportTicketPdf } from '../utils/ticketPdfExporter';
-import { generateTicketQrDataUrl } from '../utils/qrGenerator';
+import { exportTicketPdf, formatTicketSeatsSummary } from '../utils/ticketPdfExporter';
+import { generateTicketQrDataUrl, generateTicketQrSvg } from '../utils/qrGenerator';
 
 export default function DigitalTicketModal({ ticket, onClose }) {
   const { showSuccess, showError } = useToast();
@@ -12,13 +12,18 @@ export default function DigitalTicketModal({ ticket, onClose }) {
   const isScannerOpen = scannerState !== 'closed';
   const scannerStatus = scannerState === 'closed' ? 'idle' : scannerState;
   const [qrDataUrl, setQrDataUrl] = useState('');
+  const [qrSvg, setQrSvg] = useState('');
 
   useEffect(() => {
+    let active = true;
     if (ticket) {
-      generateTicketQrDataUrl(ticket).then(url => {
+      Promise.all([generateTicketQrSvg(ticket), generateTicketQrDataUrl(ticket)]).then(([svg, url]) => {
+        if (!active) return;
+        if (svg) setQrSvg(svg);
         if (url) setQrDataUrl(url);
       });
     }
+    return () => { active = false; };
   }, [ticket]);
 
   // Paid & Verified check: Only confirmed/verified bookings unlock the official gate pass
@@ -33,10 +38,7 @@ export default function DigitalTicketModal({ ticket, onClose }) {
     if (isExporting) return;
     setIsExporting(true);
     try {
-      const res = await exportTicketPdf(
-        { ...ticket, banner: bannerUrl, seatCount },
-        ticketCardRef.current
-      );
+      const res = await exportTicketPdf({ ...ticket, banner: bannerUrl, seatCount });
       showSuccess('E-Ticket Exported 📥', `${res?.fileName || 'E-Ticket'} downloaded successfully!`);
     } catch (err) {
       console.error('Failed to export PDF:', err);
@@ -104,27 +106,28 @@ export default function DigitalTicketModal({ ticket, onClose }) {
           }}>
             {/* Ticket Brand Header */}
             <div style={{
-              background: 'linear-gradient(135deg, #0f172a 0%, #1e293b 100%)',
+              background: 'linear-gradient(135deg, #0b1324 0%, #162238 100%)',
               color: '#ffffff',
-              padding: '0.85rem 1.25rem',
+              padding: '0.9rem 1.25rem',
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
-              borderBottom: '1px solid rgba(255,255,255,0.1)'
+              borderBottom: '1px solid rgba(45, 212, 191, 0.2)'
             }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                <img src="/logo-icon.png" crossOrigin="anonymous" alt="EventLand Logo" style={{ width: '32px', height: '32px', objectFit: 'contain', filter: 'drop-shadow(0 0 6px rgba(13, 148, 136, 0.5))' }} />
-                <div>
-                  <span style={{ fontWeight: 900, letterSpacing: '-0.02em', fontSize: '1rem', color: '#fff', display: 'block', lineHeight: 1 }}>EVENTLAND PAKISTAN</span>
-                  <span style={{ fontSize: '0.65rem', color: '#2dd4bf' }}>Official E-Ticket Pass</span>
-                </div>
+                <img
+                  src="/logo-full.png"
+                  alt="EventLand"
+                  style={{ height: '46px', width: 'auto', objectFit: 'contain' }}
+                  onError={(e) => { e.currentTarget.src = '/logo-icon.png'; }}
+                />
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                <span style={{ fontSize: '0.72rem', background: 'rgba(13, 148, 136, 0.25)', border: '1px solid #0d9488', color: '#2dd4bf', padding: '0.2rem 0.6rem', borderRadius: '9999px', fontWeight: 800 }}>
-                  🎫 TIER: {categoryName.toUpperCase()}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                <span style={{ fontSize: '0.72rem', background: 'rgba(45, 212, 191, 0.14)', border: '1px solid rgba(45, 212, 191, 0.45)', color: '#2dd4bf', padding: '0.2rem 0.6rem', borderRadius: '9999px', fontWeight: 800 }}>
+                  #{ticket.ticketId || ticket.bookingRef || ticket.id || 'EVL-TICKET'}
                 </span>
-                <span style={{ fontSize: '0.72rem', background: isVerified ? '#0d9488' : '#d97706', color: '#ffffff', padding: '0.2rem 0.6rem', borderRadius: '9999px', fontWeight: 800 }}>
-                  {isVerified ? 'CONFIRMED PASS' : 'AWAITING VERIFICATION'}
+                <span style={{ fontSize: '0.72rem', background: isVerified ? 'linear-gradient(135deg, #0d9488, #059669)' : '#d97706', color: '#ffffff', padding: '0.2rem 0.65rem', borderRadius: '9999px', fontWeight: 800 }}>
+                  {isVerified ? 'CONFIRMED ✓' : 'AWAITING VERIFICATION'}
                 </span>
               </div>
             </div>
@@ -134,7 +137,6 @@ export default function DigitalTicketModal({ ticket, onClose }) {
               <div style={{ width: '100%', position: 'relative', background: '#070c18', borderBottom: '1px solid rgba(13, 148, 136, 0.2)' }}>
                 <img
                   src={bannerUrl}
-                  crossOrigin="anonymous"
                   alt={ticket.eventTitle}
                   style={{ width: '100%', height: 'auto', maxHeight: '240px', objectFit: 'cover', display: 'block' }}
                   onError={(e) => e.target.style.display = 'none'}
@@ -180,7 +182,7 @@ export default function DigitalTicketModal({ ticket, onClose }) {
                 <div style={{ gridColumn: 'span 2' }}>
                   <span style={{ display: 'block', fontSize: '0.68rem', color: '#94a3b8', fontWeight: 700 }}>RESERVED SEATS & TIER SPECIFICATIONS</span>
                   <span style={{ fontSize: '0.88rem', fontWeight: 800, color: '#2dd4bf' }}>
-                    Tier: <strong>{categoryName}</strong> {rawSeats ? `• Seats: ${rawSeats}` : ''} ({seatCount} {seatCount === 1 ? 'Seat Reserved' : 'Seats Reserved'})
+                    Tier: <strong>{categoryName}</strong> • {formatTicketSeatsSummary({ ...ticket, seatCount })}
                   </span>
                 </div>
                 <div>
@@ -197,32 +199,46 @@ export default function DigitalTicketModal({ ticket, onClose }) {
                 </div>
               </div>
 
-              {/* Real QR Code Display ONLY when Verified by Admin */}
+              {/* Ticketwala-Style Perforated Tear-Line + Real QR Code Display ONLY when Verified */}
               {isVerified ? (
-                <div className="digital-ticket-qr" style={{ textAlign: 'center', margin: '0.85rem 0' }}>
-                  <div style={{
-                    display: 'inline-block',
-                    backgroundColor: '#ffffff',
-                    padding: '0.85rem',
-                    borderRadius: '16px',
-                    boxShadow: '0 0 20px rgba(13, 148, 136, 0.35)'
-                  }}>
-                    {qrDataUrl ? (
-                      <img
-                        src={qrDataUrl}
-                        alt={`Real QR Code Pass for ${ticket.ticketId || 'E-Ticket'}`}
-                        style={{ width: '145px', height: '145px', display: 'block', borderRadius: '4px' }}
-                      />
-                    ) : (
-                      <div style={{ width: '145px', height: '145px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#64748b', fontSize: '0.8rem', fontWeight: 600 }}>
-                        Generating Real QR...
-                      </div>
-                    )}
+                <>
+                  <div style={{ position: 'relative', height: '24px', display: 'flex', alignItems: 'center', margin: '0.25rem -1.25rem 0.75rem' }}>
+                    <div style={{ position: 'absolute', left: '-12px', width: '24px', height: '24px', borderRadius: '50%', background: '#070c18', borderRight: '1.5px solid rgba(45, 212, 191, 0.35)' }} />
+                    <div style={{ width: '100%', borderTop: '2px dashed rgba(45, 212, 191, 0.35)', margin: '0 16px' }} />
+                    <div style={{ position: 'absolute', right: '-12px', width: '24px', height: '24px', borderRadius: '50%', background: '#070c18', borderLeft: '1.5px solid rgba(45, 212, 191, 0.35)' }} />
                   </div>
-                  <span style={{ display: 'block', fontSize: '0.75rem', color: '#2dd4bf', marginTop: '0.5rem', fontWeight: 600 }}>
-                    ✔ Verified Official Gate Pass • Scan at Entry
-                  </span>
-                </div>
+
+                  <div className="digital-ticket-qr" style={{ textAlign: 'center', margin: '0.5rem 0 0.85rem' }}>
+                    <div style={{
+                      display: 'inline-block',
+                      backgroundColor: '#ffffff',
+                      padding: '0.75rem',
+                      borderRadius: '16px',
+                      border: '2px solid #2dd4bf',
+                      boxShadow: '0 8px 24px rgba(13, 148, 136, 0.3)'
+                    }}>
+                      {qrSvg ? (
+                        <div
+                          aria-label={`Real QR Code Pass for ${ticket.ticketId || 'E-Ticket'}`}
+                          dangerouslySetInnerHTML={{ __html: qrSvg }}
+                        />
+                      ) : qrDataUrl ? (
+                        <img
+                          src={qrDataUrl}
+                          alt={`Real QR Code Pass for ${ticket.ticketId || 'E-Ticket'}`}
+                          style={{ width: '156px', height: '156px', display: 'block', borderRadius: '4px' }}
+                        />
+                      ) : (
+                        <div style={{ width: '156px', height: '156px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#64748b', fontSize: '0.8rem', fontWeight: 600 }}>
+                          Generating Real QR...
+                        </div>
+                      )}
+                    </div>
+                    <span style={{ display: 'block', fontSize: '0.78rem', color: '#2dd4bf', marginTop: '0.55rem', fontWeight: 800, letterSpacing: '0.03em' }}>
+                      ✓ SCAN AT GATE FOR CHECK-IN
+                    </span>
+                  </div>
+                </>
               ) : (
                 <div style={{ background: 'rgba(245, 158, 11, 0.1)', border: '1px dashed #f59e0b', borderRadius: '16px', padding: '1.25rem', textAlign: 'center', margin: '1rem 0' }}>
                   <span style={{ fontSize: '1.8rem', display: 'block', marginBottom: '0.25rem' }}>⏳</span>

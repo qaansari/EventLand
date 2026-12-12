@@ -340,6 +340,31 @@ public class PayProHardeningAndVisibilityTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task PaymentFeeService_DoesNotDoubleChargeProcessingFee_ForUnifiedPayPro()
+    {
+        using var context = CreateContext();
+        context.PaymentConfigs.Add(new PaymentConfig
+        {
+            Id = 50,
+            Provider = "PayPro",
+            PaymentMethod = "paypro",
+            DisplayName = "PayPro Online Checkout",
+            PercentageFee = 2.80m,
+            FixedFee = 0m,
+            IsActive = true
+        });
+        await context.SaveChangesAsync();
+
+        var feeService = new EventLand.Application.Services.PaymentFeeService(context);
+        var quote = await feeService.CalculateTotalAsync(1000m, "paypro");
+
+        quote.Subtotal.Should().Be(1000m);
+        quote.PlatformFee.Should().Be(49m);
+        quote.ProcessingFee.Should().Be(0m);
+        quote.TotalAmount.Should().Be(1049m);
+    }
+
     private sealed class FakeCacheService : ICacheService
     {
         public Task<T?> GetAsync<T>(string key) => Task.FromResult<T?>(default);

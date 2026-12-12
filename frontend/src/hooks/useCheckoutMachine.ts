@@ -96,23 +96,41 @@ export function useCheckoutMachine(initialExpiresAt?: string | null) {
     }
   }, [context.booking?.bookingRef, context.state]);
 
-  // Polling loop with backoff (starts at 5s, ramps up to 15s)
+  // Visibility-aware polling with adaptive backoff (3s -> 10s),
+  // pausing when tab is hidden and re-checking immediately on tab focus/visibility.
   useEffect(() => {
     if (context.state !== 'voucher_pending') return undefined;
 
-    let delay = 5000;
+    let delay = 3000;
     let timerId: any = null;
+    let cancelled = false;
 
-    const tick = async () => {
-      await pollStatus();
-      delay = Math.min(delay + 2000, 15000);
-      timerId = setTimeout(tick, delay);
+    const scheduleNext = () => {
+      if (cancelled || document.visibilityState === 'hidden') return;
+      timerId = setTimeout(async () => {
+        if (cancelled) return;
+        await pollStatus();
+        delay = Math.min(delay + 1500, 10000);
+        scheduleNext();
+      }, delay);
     };
 
-    timerId = setTimeout(tick, delay);
+    const handleResume = () => {
+      if (cancelled || document.visibilityState === 'hidden') return;
+      clearTimeout(timerId);
+      delay = 3000;
+      pollStatus().then(() => scheduleNext());
+    };
+
+    scheduleNext();
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('focus', handleResume);
 
     return () => {
+      cancelled = true;
       clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('focus', handleResume);
       abortControllerRef.current?.abort();
     };
   }, [context.state, pollStatus]);

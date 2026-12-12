@@ -291,13 +291,11 @@ public class PayProClient : IPayProClient, IDisposable
         var orderUrl = $"{baseUrl}/v2/ppro/co";
 
         var pktNow = GetPakistanTime(DateTimeOffset.UtcNow);
-        var pktDue = dueDate.HasValue ? GetPakistanTime(dueDate.Value) : pktNow.AddMinutes(30);
-        if (pktDue.Date < pktNow.Date)
-        {
-            pktDue = pktNow;
-        }
         var issueDateStr = pktNow.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
-        var dueDateStr = pktDue.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
+        // Use +1 day PKT for PayPro OrderDueDate so same-day midnight boundaries never cause premature expiry;
+        // EventLand enforces the strict 30-minute hold via Booking.PaymentExpiresAt and OrderExpireAfterSeconds.
+        var dueDateStr = pktNow.AddDays(1).ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
+        var normalizedAmount = Math.Round(amount, 0, MidpointRounding.AwayFromZero);
 
         // Exact V2 Request Structure: Array of 2 JSON objects
         var payload = new object[]
@@ -306,15 +304,15 @@ public class PayProClient : IPayProClient, IDisposable
             new
             {
                 OrderNumber = orderNumber,
-                OrderAmount = amount.ToString("0.00", CultureInfo.InvariantCulture),
+                OrderAmount = normalizedAmount.ToString("0.00", CultureInfo.InvariantCulture),
                 OrderDueDate = dueDateStr,
                 OrderType = "Service",
                 IssueDate = issueDateStr,
-                OrderExpireAfterSeconds = "0",
+                OrderExpireAfterSeconds = "1800",
                 CustomerName = string.IsNullOrWhiteSpace(customerName) ? "Customer" : customerName.Trim(),
                 CustomerMobile = CleanPakistaniPhone(customerPhone),
                 CustomerEmail = customerEmail ?? "",
-                CustomerAddress = "",
+                CustomerAddress = "Pakistan",
                 Ecommerce_return_url = !string.IsNullOrWhiteSpace(returnUrl) ? returnUrl : (opts.ReturnUrl ?? "")
             }
         };

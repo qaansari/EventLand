@@ -14,7 +14,7 @@ export default function CloudflareTurnstile({
   isolateState = false,
   style = {}
 }) {
-  const { siteKey, isCaptchaEnabled, setCaptchaToken, resetSignal } = useCaptcha();
+  const { siteKey, isCaptchaEnabled, isReady, setCaptchaToken, resetSignal } = useCaptcha();
   const containerRef = useRef(null);
   const widgetIdRef = useRef(null);
 
@@ -44,13 +44,21 @@ export default function CloudflareTurnstile({
     }
   }, [resetSignal]);
 
-  // Dynamically load Turnstile JS API & Render Widget
+  // Dynamically load Turnstile JS API & Render Widget once backend captcha config is ready
   useEffect(() => {
+    if (!isReady) return;
+
     if (!isCaptchaEnabled) {
       setLoading(false);
       setVerifiedToken('CAPTCHA_DISABLED');
       if (!isolateState) setCaptchaToken('CAPTCHA_DISABLED');
       if (onVerifyRef.current) onVerifyRef.current('CAPTCHA_DISABLED');
+      return;
+    }
+
+    if (!siteKey) {
+      setLoading(false);
+      setErrorMsg('Security verification is temporarily unavailable (missing site key).');
       return;
     }
 
@@ -144,7 +152,7 @@ export default function CloudflareTurnstile({
         } catch (e) {}
       }
     };
-  }, [siteKey, isCaptchaEnabled, theme, size, action, setCaptchaToken, isolateState]);
+  }, [isReady, siteKey, isCaptchaEnabled, theme, size, action, setCaptchaToken, isolateState]);
 
   if (!isCaptchaEnabled) {
     return null;

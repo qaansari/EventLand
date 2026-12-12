@@ -1333,5 +1333,21 @@ dotnet ef database update --project backend/src/EventLand.Infrastructure --start
    - Ran `npx --prefix frontend vitest run src/utils/exportUtils.test.js`: **3/3 tests passing**.
    - Ran `npm --prefix frontend run lint` (0 errors, 2 pre-existing warnings) and `npm --prefix frontend run build` (built cleanly in 7.52s).
 
+#### Post-Phase 16: PayPro Live Amount Sync, Payload Hardening & Auto-Redirect to E-Ticket (December 12, 2026)
+
+1. **Zero Double-Charging & Whole-PKR PayPro Payload**:
+   - **[`PaymentFeeService.cs`](file:///e:/Projects/EventLand/backend/src/EventLand.Application/Services/PaymentFeeService.cs) & [`CheckoutModal.jsx`](file:///e:/Projects/EventLand/frontend/src/components/CheckoutModal.jsx)**: Set `ProcessingFee = 0m` for unified `paypro` checkout (`Subtotal + PlatformFee` only) and quoted `'paypro'` in `CheckoutModal.jsx`, eliminating double processing fees between EventLand and PayPro Click2Pay/JazzCash.
+   - **[`PayProClient.cs`](file:///e:/Projects/EventLand/backend/src/EventLand.Infrastructure/Services/PayProClient.cs)**: Normalized `OrderAmount` to whole PKR (`.00`), set `OrderDueDate` to `+1 day` PKT (`dd/MM/yyyy`), set `OrderExpireAfterSeconds = "1800"`, and defaulted `CustomerAddress = "Pakistan"`.
+
+2. **Visibility-Aware Polling & Automatic E-Ticket Redirection**:
+   - **[`useCheckoutMachine.ts`](file:///e:/Projects/EventLand/frontend/src/hooks/useCheckoutMachine.ts) & [`CheckoutModal.jsx`](file:///e:/Projects/EventLand/frontend/src/components/CheckoutModal.jsx)**: Consolidated polling onto `GET /api/payments/status/{bookingRef}` (`3s → 10s` adaptive backoff, pausing when hidden and re-checking immediately on `visibilitychange` and `window.focus`), removed premature `onBookingSuccess` on unpaid bookings, and wired automatic E-Ticket opening (`DigitalTicketModal`) when `state === 'confirmed'`.
+   - **[`PayProReturnPage.jsx`](file:///e:/Projects/EventLand/frontend/src/components/PayProReturnPage.jsx)**: Added visibility-aware polling (`3s → 15s`, up to 20 attempts) on `pending_otc` and automatic E-Ticket opening on `paid`.
+
+3. **Verification**:
+   - Added `PaymentFeeService_DoesNotDoubleChargeProcessingFee_ForUnifiedPayPro` in [`PayProHardeningAndVisibilityTests.cs`](file:///e:/Projects/EventLand/backend/tests/EventLand.UnitTests/PayProHardeningAndVisibilityTests.cs).
+   - Ran `dotnet test backend/tests/EventLand.UnitTests/EventLand.UnitTests.csproj`: **201/201 backend tests passing (0 failed, 0 skipped)**.
+   - Ran `npx --prefix frontend vitest run src/utils/exportUtils.test.js`: **3/3 tests passing**.
+   - Ran `npm --prefix frontend run lint` (0 errors, 2 pre-existing warnings) and `npm --prefix frontend run build` (built cleanly in 10.43s).
+
 ---
-*Last Updated: December 12, 2026 (Read-Only Organizer Portal & 0-Event Count Fix, PayPro Anti-Fake-Payment Hardening, Paid-Only Organizer Exports, Streamlined Direct-to-PayPro Checkout; 200 Backend Tests Green on .NET 10, Frontend Lint & Build Clean)*
+*Last Updated: December 12, 2026 (PayPro Live Amount Sync, Payload Hardening & Auto-Redirect to E-Ticket, Read-Only Organizer Portal & 0-Event Count Fix, PayPro Anti-Fake-Payment Hardening; 201 Backend Tests Green on .NET 10, Frontend Lint & Build Clean)*

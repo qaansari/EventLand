@@ -116,7 +116,11 @@ public class PaymentFeeService : IPaymentFeeService
         }
 
         var platformFee = await CalculatePlatformFeeAsync(subtotal, cancellationToken);
-        var processingFee = CalculateProcessingFee(subtotal, config.PercentageFee, config.FixedFee);
+        // For unified PayPro hosted checkout, PayPro applies its own channel fee at payment time;
+        // do not pre-charge a second processing fee on top of Subtotal + PlatformFee.
+        var processingFee = normalizedMethod == "paypro"
+            ? 0m
+            : CalculateProcessingFee(subtotal, config.PercentageFee, config.FixedFee);
         var totalAmount = subtotal + platformFee + processingFee;
 
         return new FeeCalculationResult(
