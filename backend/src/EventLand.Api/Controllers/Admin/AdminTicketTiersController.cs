@@ -4,6 +4,7 @@ using EventLand.Api.Extensions;
 using EventLand.Application.Common;
 using EventLand.Application.Dtos;
 using EventLand.Application.Interfaces;
+using EventLand.Domain.Exceptions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -41,6 +42,10 @@ public class AdminTicketTiersController : ControllerBase
             var created = await _adminService.CreateTicketTierAsync(dto, scopedOrgId);
             return Ok(created);
         }
+        catch (InvalidStateTransitionException ex)
+        {
+            return Conflict(new { message = ex.Message, code = "STATE_TRANSITION_REJECTED" });
+        }
         catch (InvalidOperationException ex)
         {
             return BadRequest(new { message = ex.Message });
@@ -66,6 +71,10 @@ public class AdminTicketTiersController : ControllerBase
             var updated = await _adminService.UpdateTicketTierAsync(id, dto, scopedOrgId);
             return Ok(updated);
         }
+        catch (InvalidStateTransitionException ex)
+        {
+            return Conflict(new { message = ex.Message, code = "STATE_TRANSITION_REJECTED" });
+        }
         catch (InvalidOperationException ex)
         {
             return BadRequest(new { message = ex.Message });
@@ -90,6 +99,10 @@ public class AdminTicketTiersController : ControllerBase
         {
             var saved = await _adminService.SaveTicketTiersBatchAsync(dto, scopedOrgId);
             return Ok(saved);
+        }
+        catch (InvalidStateTransitionException ex)
+        {
+            return Conflict(new { message = ex.Message, code = "STATE_TRANSITION_REJECTED" });
         }
         catch (InvalidOperationException ex)
         {
@@ -127,9 +140,38 @@ public class AdminTicketTiersController : ControllerBase
             var updated = await _adminService.UpdateTicketTierStatusAsync(id, status, scopedOrgId);
             return Ok(updated);
         }
+        catch (InvalidStateTransitionException ex)
+        {
+            return Conflict(new { message = ex.Message, code = "STATE_TRANSITION_REJECTED" });
+        }
         catch (InvalidOperationException ex)
         {
             return BadRequest(new { message = ex.Message });
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    [HttpPost("{id:int}/expire")]
+    public async Task<ActionResult<TicketTierDto>> ExpireTicketTier(int id)
+    {
+        int? scopedOrgId = User.IsAdmin() ? null : User.GetOrganizerId();
+        if (!User.IsAdmin() && !scopedOrgId.HasValue) return Forbid();
+
+        try
+        {
+            var updated = await _adminService.ExpireTicketTierAsync(id, scopedOrgId);
+            return Ok(updated);
+        }
+        catch (InvalidStateTransitionException ex)
+        {
+            return Conflict(new { message = ex.Message, code = "STATE_TRANSITION_REJECTED" });
         }
         catch (KeyNotFoundException ex)
         {

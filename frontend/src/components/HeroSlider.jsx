@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ChevronLeft, ChevronRight, Calendar, MapPin, Ticket, Sparkles, Flame } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Calendar, MapPin, Ticket, Sparkles } from 'lucide-react';
 import { getEventImageUrl } from '../services/api';
 
 export default function HeroSlider({ featuredEvents = [], onSelectEvent }) {
@@ -18,7 +18,6 @@ export default function HeroSlider({ featuredEvents = [], onSelectEvent }) {
 
   const current = featuredEvents[currentIndex];
 
-  // API events carry startDateUtc/startingPrice; mock events carried date/time/priceRange.
   const dateLabel = current.date || (current.startDateUtc
     ? new Date(current.startDateUtc).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })
     : '');
@@ -38,128 +37,75 @@ export default function HeroSlider({ featuredEvents = [], onSelectEvent }) {
   };
 
   return (
-    <div 
-      className="hero-slider"
-      style={{ position: 'relative', width: '100%', marginBottom: '2.5rem' }}
+    <div
+      className="hero-slider relative w-full mb-10"
       onMouseEnter={() => setIsPaused(true)}
       onMouseLeave={() => setIsPaused(false)}
     >
-      <div className="hero-slide" style={{
-        position: 'relative',
-        minHeight: '360px',
-        maxHeight: '480px',
-        borderRadius: '24px',
-        overflow: 'hidden',
-        boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)',
-        border: '1px solid rgba(13, 148, 136, 0.35)',
-        backgroundColor: '#060a14'
-      }}>
+      <div className="hero-slide relative min-h-[360px] max-h-[480px] rounded-3xl overflow-hidden shadow-2xl border border-brand-primary/35 bg-surface-canvas">
         {/* Animated Ken Burns Background Image */}
         <img
           key={`bg-${currentIndex}`}
           src={getEventImageUrl(current.banner)}
           alt={current.title}
-          className="hero-slide-bg"
-          style={{
-            width: '100%',
-            height: '100%',
-            minHeight: '360px',
-            objectFit: 'cover',
-            position: 'absolute',
-            inset: 0
-          }}
+          className="hero-slide-bg w-full h-full min-h-[360px] object-cover absolute inset-0"
         />
 
         {/* Dynamic Dark Gradient Overlay */}
-        <div style={{
-          position: 'absolute',
-          inset: 0,
-          background: `
-            linear-gradient(90deg, rgba(6, 10, 20, 0.95) 0%, rgba(6, 10, 20, 0.7) 50%, rgba(6, 10, 20, 0.3) 100%),
-            linear-gradient(0deg, rgba(6, 10, 20, 0.95) 0%, rgba(6, 10, 20, 0.2) 60%)
-          `,
-          display: 'flex',
-          flexDirection: 'column',
-          justifyContent: 'flex-end',
-          padding: 'clamp(1.5rem, 4vw, 3rem)'
-        }}>
-          {/* Animated Slide Content Box */}
+        <div
+          className="absolute inset-0 flex flex-col justify-end p-6 sm:p-10 md:p-12"
+          style={{
+            background: `
+              linear-gradient(90deg, rgba(6, 16, 23, 0.95) 0%, rgba(6, 16, 23, 0.72) 50%, rgba(6, 16, 23, 0.3) 100%),
+              linear-gradient(0deg, rgba(6, 16, 23, 0.95) 0%, rgba(6, 16, 23, 0.2) 60%)
+            `
+          }}
+        >
           <div key={`content-${currentIndex}`} className="hero-slide-content">
             {/* Top Badges Row */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginBottom: '0.85rem', flexWrap: 'wrap' }}>
-              <span className={`badge ${current.status === 'LIVE' ? 'badge-live' : 'badge-fast'}`} style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+            <div className="flex items-center gap-2.5 mb-3.5 flex-wrap">
+              <span className={`badge ${current.status === 'LIVE' ? 'badge-live' : 'badge-fast'} inline-flex items-center gap-1.5`}>
                 <span className="pulse-dot"></span> {current.status}
               </span>
 
-              <span className="badge badge-city">
-                <MapPin size={12} style={{ display: 'inline', marginRight: '3px' }} /> {current.city}
+              <span className="badge badge-city inline-flex items-center gap-1">
+                <MapPin size={12} /> {current.city}
               </span>
 
-              <span style={{
-                backgroundColor: 'rgba(139, 92, 246, 0.2)',
-                color: '#c084fc',
-                border: '1px solid rgba(139, 92, 246, 0.45)',
-                borderRadius: '8px',
-                padding: '0.25rem 0.75rem',
-                fontSize: '0.75rem',
-                fontWeight: 700,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.3rem'
-              }}>
-                <Sparkles size={13} color="#c084fc" /> FEATURED PASS
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold bg-brand-gold/20 text-amber-200 border border-brand-gold/45">
+                <Sparkles size={13} className="text-brand-gold" /> FEATURED PASS
               </span>
             </div>
 
             {/* Main Slide Title */}
-            <h1 style={{
-              fontFamily: 'var(--font-display)',
-              fontSize: 'clamp(1.6rem, 4.5vw, 2.75rem)',
-              fontWeight: 800,
-              letterSpacing: '-0.025em',
-              lineHeight: 1.18,
-              marginBottom: '0.75rem',
-              color: '#ffffff',
-              maxWidth: '850px'
-            }}>
+            <h1 className="font-display text-2xl sm:text-4xl lg:text-[2.75rem] font-extrabold tracking-tight leading-tight mb-3 text-white max-w-[850px]">
               {current.title}
             </h1>
 
             {/* Details Strip */}
-            <div style={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              alignItems: 'center',
-              gap: '1.25rem',
-              marginBottom: '1.4rem',
-              color: '#cbd5e1',
-              fontSize: 'clamp(0.82rem, 2vw, 0.95rem)',
-              fontWeight: 500
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                <Calendar size={16} color="#2dd4bf" />
+            <div className="flex flex-wrap items-center gap-5 mb-5 text-slate-300 text-sm sm:text-base font-medium">
+              <div className="flex items-center gap-2">
+                <Calendar size={16} className="text-brand-primary-light" />
                 <span>{dateLabel}{timeLabel ? ` (${timeLabel})` : ''}</span>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                <MapPin size={16} color="#2dd4bf" />
+              <div className="flex items-center gap-2">
+                <MapPin size={16} className="text-brand-primary-light" />
                 <span>{current?.venue ? String(current.venue).split(',')[0] : (current?.cityName || current?.city || 'Arts Council of Pakistan')}</span>
               </div>
             </div>
 
             {/* Action Buttons Row */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap' }}>
+            <div className="flex items-center gap-3.5 flex-wrap">
               <button
                 onClick={() => onSelectEvent(current)}
-                className="btn btn-primary"
-                style={{ padding: '0.78rem 1.6rem', fontSize: 'clamp(0.88rem, 2vw, 1.02rem)' }}
+                className="btn btn-primary px-6 py-3 text-sm sm:text-base"
               >
                 <Ticket size={18} /> {priceLabel ? `Book Tickets from ${priceLabel}` : 'Book Tickets'}
               </button>
 
               <button
                 onClick={() => onSelectEvent(current)}
-                className="btn btn-secondary"
-                style={{ padding: '0.78rem 1.35rem', fontSize: 'clamp(0.85rem, 2vw, 0.95rem)' }}
+                className="btn btn-secondary px-5 py-3 text-sm sm:text-base"
               >
                 View Event Info
               </button>
@@ -171,89 +117,25 @@ export default function HeroSlider({ featuredEvents = [], onSelectEvent }) {
         {featuredEvents.length > 1 && (
           <>
             <button
-              className="hero-arrow"
+              className="hero-arrow absolute left-4 top-1/2 -translate-y-1/2 bg-surface-canvas/80 hover:bg-surface-card border border-brand-primary/40 hover:border-brand-primary-light text-white rounded-full w-11 h-11 flex items-center justify-center cursor-pointer backdrop-blur-md transition-all duration-200 hover:scale-110 shadow-lg"
               onClick={handlePrev}
               title="Previous Slide"
-              style={{
-                position: 'absolute',
-                left: '1rem',
-                top: '50%',
-                transform: 'translateY(-50%)',
-                background: 'rgba(11, 19, 40, 0.75)',
-                border: '1px solid rgba(13, 148, 136, 0.35)',
-                color: '#ffffff',
-                borderRadius: '50%',
-                width: '44px',
-                height: '44px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-                backdropFilter: 'blur(12px)',
-                transition: 'all 0.25s cubic-bezier(0.16, 1, 0.3, 1)',
-                boxShadow: '0 8px 20px rgba(0,0,0,0.5)'
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.borderColor = 'rgba(13, 148, 136, 0.8)';
-                e.currentTarget.style.transform = 'translateY(-50%) scale(1.1)';
-                e.currentTarget.style.boxShadow = '0 0 15px rgba(13, 148, 136, 0.5)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.borderColor = 'rgba(13, 148, 136, 0.35)';
-                e.currentTarget.style.transform = 'translateY(-50%) scale(1)';
-                e.currentTarget.style.boxShadow = '0 8px 20px rgba(0,0,0,0.5)';
-              }}
+              aria-label="Previous Slide"
             >
-              <ChevronLeft size={22} color="#ffffff" />
+              <ChevronLeft size={22} />
             </button>
 
             <button
-              className="hero-arrow"
+              className="hero-arrow absolute right-4 top-1/2 -translate-y-1/2 bg-surface-canvas/80 hover:bg-surface-card border border-brand-primary/40 hover:border-brand-primary-light text-white rounded-full w-11 h-11 flex items-center justify-center cursor-pointer backdrop-blur-md transition-all duration-200 hover:scale-110 shadow-lg"
               onClick={handleNext}
               title="Next Slide"
-              style={{
-                position: 'absolute',
-                right: '1rem',
-                top: '50%',
-                transform: 'translateY(-50%)',
-                background: 'rgba(11, 19, 40, 0.75)',
-                border: '1px solid rgba(13, 148, 136, 0.35)',
-                color: '#ffffff',
-                borderRadius: '50%',
-                width: '44px',
-                height: '44px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-                backdropFilter: 'blur(12px)',
-                transition: 'all 0.25s cubic-bezier(0.16, 1, 0.3, 1)',
-                boxShadow: '0 8px 20px rgba(0,0,0,0.5)'
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.borderColor = 'rgba(13, 148, 136, 0.8)';
-                e.currentTarget.style.transform = 'translateY(-50%) scale(1.1)';
-                e.currentTarget.style.boxShadow = '0 0 15px rgba(13, 148, 136, 0.5)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.borderColor = 'rgba(13, 148, 136, 0.35)';
-                e.currentTarget.style.transform = 'translateY(-50%) scale(1)';
-                e.currentTarget.style.boxShadow = '0 8px 20px rgba(0,0,0,0.5)';
-              }}
+              aria-label="Next Slide"
             >
-              <ChevronRight size={22} color="#ffffff" />
+              <ChevronRight size={22} />
             </button>
 
             {/* Bottom Glass Navigation Indicator Bar */}
-            <div className="hero-indicators" style={{
-              position: 'absolute',
-              bottom: '1rem',
-              right: '1.25rem',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.5rem',
-              zIndex: 10
-            }}>
+            <div className="hero-indicators absolute bottom-4 right-5 flex items-center gap-2 z-10">
               {featuredEvents.map((ev, idx) => {
                 const isActive = idx === currentIndex;
                 return (
@@ -261,28 +143,16 @@ export default function HeroSlider({ featuredEvents = [], onSelectEvent }) {
                     key={ev.id}
                     onClick={() => setCurrentIndex(idx)}
                     title={`Slide ${idx + 1}: ${ev.title}`}
-                    style={{
-                      height: '8px',
-                      width: isActive ? '36px' : '10px',
-                      borderRadius: '9999px',
-                      backgroundColor: isActive ? '#0d9488' : 'rgba(255, 255, 255, 0.25)',
-                      border: 'none',
-                      cursor: 'pointer',
-                      transition: 'all 0.35s cubic-bezier(0.16, 1, 0.3, 1)',
-                      boxShadow: isActive ? '0 0 12px rgba(13, 148, 136, 0.7)' : 'none',
-                      position: 'relative',
-                      overflow: 'hidden'
-                    }}
+                    aria-label={`Go to slide ${idx + 1}`}
+                    className={`h-2 rounded-full border-0 cursor-pointer transition-all duration-300 relative overflow-hidden ${
+                      isActive ? 'w-9 bg-brand-primary shadow-md' : 'w-2.5 bg-white/25 hover:bg-white/45'
+                    }`}
                   >
                     {isActive && !isPaused && (
                       <span
                         key={`bar-${currentIndex}`}
-                        style={{
-                          position: 'absolute',
-                          inset: 0,
-                          backgroundColor: '#2dd4bf',
-                          animation: 'heroProgressBar 6s linear infinite'
-                        }}
+                        className="absolute inset-0 bg-brand-primary-light"
+                        style={{ animation: 'heroProgressBar 6s linear infinite' }}
                       />
                     )}
                   </button>

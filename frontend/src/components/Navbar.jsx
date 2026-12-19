@@ -2,10 +2,10 @@ import React, { useState, useEffect } from 'react';
 import { PlusCircle, User, Music, Calendar, Menu, X, ShieldCheck, Building2, LogIn, LogOut, FileText } from 'lucide-react';
 import { getUserImageUrl } from '../services/api';
 
-export default function Navbar({ 
-  selectedCity, 
-  onSelectCity, 
-  searchQuery, 
+export default function Navbar({
+  selectedCity,
+  onSelectCity,
+  searchQuery,
   onSearchChange,
   activeView,
   onNavigate,
@@ -39,8 +39,6 @@ export default function Navbar({
     return (name.trim()[0] || 'U').toUpperCase();
   };
 
-
-
   const handleNavClick = (view) => {
     onNavigate(view);
     setIsMobileMenuOpen(false);
@@ -58,116 +56,54 @@ export default function Navbar({
     onNavigate('organizer-wizard');
   };
 
+  const navTabClass = (isActive) =>
+    `inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[13px] font-semibold transition-all duration-200 cursor-pointer border ${
+      isActive
+        ? 'bg-brand-primary/20 text-brand-primary-light border-brand-primary-light/35'
+        : 'bg-transparent text-slate-300 border-transparent hover:text-white hover:bg-white/5'
+    }`;
+
+  const roleAccentBorder =
+    currentUser?.role === 'admin'
+      ? 'border-brand-gold'
+      : currentUser?.role === 'organizer'
+        ? 'border-brand-primary-light'
+        : 'border-emerald-400';
+
   return (
-    <header className="navbar-header" style={{
-      position: 'sticky',
-      top: 0,
-      zIndex: 50,
-      backgroundColor: 'rgba(6, 16, 23, 0.88)',
-      backdropFilter: 'blur(20px)',
-      WebkitBackdropFilter: 'blur(20px)',
-      borderBottom: '1px solid rgba(13, 148, 136, 0.35)',
-      boxShadow: '0 4px 12px rgba(0, 0, 0, 0.25)'
-    }}>
-      <div className="container" style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        height: '74px',
-        gap: '0.5rem',
-        maxWidth: '1440px',
-        margin: '0 auto',
-        padding: '0 1rem'
-      }}>
-        {/* Brand Logo & Tagline */}
-        <div 
-          className="navbar-brand"
+    <header className="navbar-header sticky top-0 z-50 bg-surface-canvas/90 backdrop-blur-xl border-b border-brand-primary/30 shadow-md">
+      <div className="max-w-[1440px] mx-auto px-4 h-[74px] flex items-center justify-between gap-2">
+        {/* Brand Logo & Tagline (Untouched Asset) */}
+        <div
+          className="navbar-brand flex items-center gap-2.5 cursor-pointer shrink-0 transition-transform duration-200 hover:scale-[1.01]"
           onClick={() => {
             if (currentRole === 'organizer') handleNavClick('organizer');
             else if (currentRole === 'admin') handleNavClick('admin');
             else handleNavClick('explore');
           }}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.6rem',
-            cursor: 'pointer',
-            flexShrink: 0,
-            transition: 'transform 0.25s ease'
-          }}
         >
           <img
             src="/logo-icon.png"
             alt="EventLand Logo"
-            style={{
-              height: '38px',
-              width: 'auto',
-              objectFit: 'contain',
-              flexShrink: 0
-            }}
+            className="h-[38px] w-auto object-contain shrink-0"
           />
-          <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
-            <div style={{
-              fontFamily: 'var(--font-display)',
-              fontSize: '1.25rem',
-              fontWeight: 900,
-              letterSpacing: '-0.02em',
-              color: '#fff',
-              lineHeight: 1.1,
-              whiteSpace: 'nowrap',
-              textTransform: 'capitalize'
-            }}>
-              Event <span style={{ color: '#10b981' }}>Land</span>
+          <div className="flex flex-col justify-center">
+            <div className="font-display text-xl font-black tracking-tight text-white leading-none whitespace-nowrap capitalize">
+              Event <span className="text-brand-primary-light">Land</span>
             </div>
-            <div style={{
-              fontFamily: 'var(--font-body)',
-              fontSize: '0.52rem',
-              color: '#d9a05b',
-              fontWeight: 800,
-              letterSpacing: '0.1em',
-              textTransform: 'uppercase',
-              whiteSpace: 'nowrap',
-              marginTop: '1px'
-            }}>
+            <div className="font-body text-[8.5px] text-brand-gold font-extrabold tracking-[0.1em] uppercase whitespace-nowrap mt-0.5">
               DISCOVER | BOOK | EXPERIENCE
             </div>
           </div>
         </div>
 
-
-
         {/* Desktop Navigation Links */}
-        <nav style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '0.3rem',
-          flexShrink: 0
-        }} className="desktop-only">
-          <button
-            onClick={() => handleNavClick('explore')}
-            className={`btn ${activeView === 'explore' ? 'btn-secondary' : ''}`}
-            style={{
-              background: activeView === 'explore' ? 'rgba(13, 148, 136, 0.22)' : 'transparent',
-              color: activeView === 'explore' ? '#2dd4bf' : '#cbd5e1',
-              fontSize: '0.82rem',
-              padding: '0.45rem 0.75rem',
-              border: activeView === 'explore' ? '1px solid rgba(45, 212, 191, 0.35)' : '1px solid transparent'
-            }}
-          >
+        <nav className="desktop-only flex items-center gap-1.5 shrink-0">
+          <button onClick={() => handleNavClick('explore')} className={navTabClass(activeView === 'explore')}>
             <Calendar size={14} /> Explore
           </button>
 
-          <button
-            onClick={() => handleNavClick('artists')}
-            className="btn"
-            style={{
-              background: activeView === 'artists' ? 'rgba(13, 148, 136, 0.22)' : 'transparent',
-              color: activeView === 'artists' ? '#2dd4bf' : '#cbd5e1',
-              fontSize: '0.82rem',
-              padding: '0.45rem 0.75rem',
-              border: activeView === 'artists' ? '1px solid rgba(45, 212, 191, 0.35)' : '1px solid transparent'
-            }}
-          >
+          <button onClick={() => handleNavClick('artists')} className={navTabClass(activeView === 'artists')}>
             <Music size={14} /> Artists
           </button>
 
@@ -176,32 +112,11 @@ export default function Navbar({
             <>
               <button
                 onClick={() => handleNavClick('my-tickets')}
-                className="btn"
-                style={{
-                  position: 'relative',
-                  background: activeView === 'my-tickets' ? 'rgba(13, 148, 136, 0.18)' : 'transparent',
-                  color: activeView === 'my-tickets' ? '#2dd4bf' : '#cbd5e1',
-                  fontSize: '0.82rem',
-                  padding: '0.45rem 0.75rem'
-                }}
+                className={`relative ${navTabClass(activeView === 'my-tickets')}`}
               >
                 <User size={14} /> My Tickets
                 {savedTicketsCount > 0 && (
-                  <span style={{
-                    position: 'absolute',
-                    top: '0px',
-                    right: '0px',
-                    backgroundColor: '#059669',
-                    color: '#ffffff',
-                    borderRadius: '50%',
-                    width: '16px',
-                    height: '16px',
-                    fontSize: '0.65rem',
-                    fontWeight: 800,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center'
-                  }}>
+                  <span className="absolute -top-1 -right-1 bg-brand-primary text-white rounded-full w-4 h-4 text-[10px] font-extrabold flex items-center justify-center">
                     {savedTicketsCount}
                   </span>
                 )}
@@ -209,61 +124,45 @@ export default function Navbar({
 
               <button
                 onClick={() => handleNavClick('unpaid-invoices')}
-                className="btn"
-                style={{
-                  position: 'relative',
-                  background: activeView === 'unpaid-invoices' ? 'rgba(245, 158, 11, 0.18)' : 'transparent',
-                  color: activeView === 'unpaid-invoices' ? '#fbbf24' : '#cbd5e1',
-                  fontSize: '0.82rem',
-                  padding: '0.45rem 0.75rem'
-                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[13px] font-semibold transition-all duration-200 cursor-pointer border ${
+                  activeView === 'unpaid-invoices'
+                    ? 'bg-brand-gold/20 text-amber-300 border-brand-gold/45'
+                    : 'bg-transparent text-slate-300 border-transparent hover:text-amber-200 hover:bg-white/5'
+                }`}
               >
-                <FileText size={14} color="#fbbf24" /> Unpaid Invoices
+                <FileText size={14} className="text-brand-gold" /> Unpaid Invoices
               </button>
             </>
           )}
 
-          {/* Special Console Button for Organizers */}
+          {/* Organizer Portal */}
           {currentUser && currentUser.role === 'organizer' && (
             <button
               onClick={() => handleNavClick('organizer')}
-              className="btn"
-              style={{
-                background: activeView === 'organizer' ? 'rgba(13, 148, 136, 0.25)' : 'rgba(13, 148, 136, 0.15)',
-                color: '#2dd4bf',
-                border: '1px solid rgba(13, 148, 136, 0.4)',
-                fontSize: '0.82rem',
-                padding: '0.45rem 0.75rem',
-                fontWeight: 700
-              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[13px] font-bold transition-all duration-200 cursor-pointer border border-brand-primary/40 text-brand-primary-light ${
+                activeView === 'organizer' ? 'bg-brand-primary/25' : 'bg-brand-primary/15 hover:bg-brand-primary/25'
+              }`}
             >
-              <Building2 size={14} color="#2dd4bf" /> Organizer Portal
+              <Building2 size={14} /> Organizer Portal
             </button>
           )}
 
-          {/* Special Console Button for Super Admin */}
+          {/* Super Admin Console */}
           {currentUser && currentUser.role === 'admin' && (
             <button
               onClick={() => handleNavClick('admin')}
-              className="btn"
-              style={{
-                background: activeView === 'admin' ? 'rgba(139, 92, 246, 0.25)' : 'rgba(139, 92, 246, 0.15)',
-                color: '#c084fc',
-                border: '1px solid rgba(139, 92, 246, 0.4)',
-                fontSize: '0.82rem',
-                padding: '0.45rem 0.75rem',
-                fontWeight: 700
-              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[13px] font-bold transition-all duration-200 cursor-pointer border border-brand-gold/45 text-amber-300 ${
+                activeView === 'admin' ? 'bg-brand-gold/25' : 'bg-brand-gold/15 hover:bg-brand-gold/25'
+              }`}
             >
-              <ShieldCheck size={14} color="#c084fc" /> Admin Console
+              <ShieldCheck size={14} /> Admin Console
             </button>
           )}
 
           {(!currentUser || currentUser.role === 'organizer' || currentUser.role === 'admin') && (
             <button
               onClick={handleListEventClick}
-              className="btn btn-primary"
-              style={{ fontSize: '0.82rem', padding: '0.45rem 0.85rem' }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[13px] font-bold bg-brand-primary hover:bg-brand-primary-hover text-white border border-brand-primary-light/30 transition-all cursor-pointer"
             >
               <PlusCircle size={14} /> List Event
             </button>
@@ -271,88 +170,38 @@ export default function Navbar({
 
           {/* User Auth Profile Badge / Sign In Button */}
           {currentUser ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', marginLeft: '0.2rem' }}>
-              <div 
+            <div className="flex items-center gap-1.5 ml-1">
+              <div
                 title={`Signed in as ${currentUser?.fullName || currentUser?.name || 'User'} (${currentUser.role || 'Customer'})`}
-                style={{
-                  backgroundColor: currentUser.role === 'admin' 
-                    ? 'rgba(139, 92, 246, 0.15)' 
-                    : currentUser.role === 'organizer' 
-                    ? 'rgba(13, 148, 136, 0.15)' 
-                    : 'rgba(5, 150, 105, 0.15)',
-                  border: currentUser.role === 'admin' 
-                    ? '1px solid rgba(139, 92, 246, 0.4)' 
-                    : currentUser.role === 'organizer' 
-                    ? '1px solid rgba(13, 148, 136, 0.4)' 
-                    : '1px solid rgba(5, 150, 105, 0.4)',
-                  color: '#fff',
-                  borderRadius: '9999px',
-                  padding: '0.2rem 0.65rem 0.2rem 0.2rem',
-                  fontSize: '0.78rem',
-                  fontWeight: 700,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.4rem'
-                }}
+                className={`inline-flex items-center gap-2 rounded-full py-0.5 pl-0.5 pr-3 text-xs font-bold text-white border ${
+                  currentUser.role === 'admin'
+                    ? 'bg-brand-gold/15 border-brand-gold/45'
+                    : 'bg-brand-primary/15 border-brand-primary/40'
+                }`}
               >
                 {showUserImage ? (
                   <img
                     src={userImgUrl}
                     alt={currentUser.fullName || currentUser.name || 'User Profile'}
                     onError={() => setImgError(true)}
-                    style={{
-                      width: '34px',
-                      height: '34px',
-                      borderRadius: '50%',
-                      objectFit: 'cover',
-                      border: currentUser.role === 'admin' ? '1.5px solid #c084fc' : currentUser.role === 'organizer' ? '1.5px solid #2dd4bf' : '1.5px solid #34d399',
-                      flexShrink: 0
-                    }}
+                    className={`w-8 h-8 rounded-full object-cover border-[1.5px] shrink-0 ${roleAccentBorder}`}
                   />
                 ) : (
                   <div
-                    style={{
-                      width: '34px',
-                      height: '34px',
-                      borderRadius: '50%',
-                      background: currentUser.role === 'admin' 
-                        ? 'linear-gradient(135deg, #a855f7, #6366f1)' 
-                        : currentUser.role === 'organizer' 
-                        ? 'linear-gradient(135deg, #0d9488, #059669)' 
-                        : 'linear-gradient(135deg, #059669, #047857)',
-                      border: currentUser.role === 'admin' ? '1.5px solid #c084fc' : currentUser.role === 'organizer' ? '1.5px solid #2dd4bf' : '1.5px solid #34d399',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      color: '#ffffff',
-                      fontWeight: 800,
-                      fontSize: '0.82rem',
-                      flexShrink: 0,
-                      letterSpacing: '0.5px'
-                    }}
+                    className={`w-8 h-8 rounded-full bg-brand-deep border-[1.5px] flex items-center justify-center text-white font-extrabold text-xs shrink-0 tracking-wide ${roleAccentBorder}`}
                   >
                     {getInitials(currentUser)}
                   </div>
                 )}
-                <span style={{ maxWidth: '110px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <span className="max-w-[110px] truncate">
                   {(currentUser?.name || currentUser?.fullName || 'User').split(' ')[0]}
                 </span>
               </div>
               <button
                 onClick={onLogout}
                 title="Sign Out"
-                style={{
-                  backgroundColor: 'rgba(239, 68, 68, 0.15)',
-                  color: '#f87171',
-                  border: '1px solid rgba(239, 68, 68, 0.3)',
-                  borderRadius: '50%',
-                  width: '30px',
-                  height: '30px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer'
-                }}
+                aria-label="Sign Out"
+                className="w-8 h-8 rounded-full bg-red-500/15 hover:bg-red-500/25 text-red-400 border border-red-500/30 flex items-center justify-center cursor-pointer transition-colors"
               >
                 <LogOut size={13} />
               </button>
@@ -360,8 +209,7 @@ export default function Navbar({
           ) : (
             <button
               onClick={() => onOpenAuthModal && onOpenAuthModal()}
-              className="btn btn-primary"
-              style={{ fontSize: '0.8rem', padding: '0.45rem 0.85rem', marginLeft: '0.2rem' }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 ml-1 rounded-xl text-[13px] font-bold bg-brand-primary hover:bg-brand-primary-hover text-white border border-brand-primary-light/30 transition-all cursor-pointer"
             >
               <LogIn size={14} /> Sign In
             </button>
@@ -371,70 +219,45 @@ export default function Navbar({
         {/* Mobile Hamburger Menu Toggle Button */}
         <button
           onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-          className="mobile-only"
-          style={{
-            background: 'rgba(255, 255, 255, 0.08)',
-            border: '1px solid rgba(13, 148, 136, 0.3)',
-            color: '#fff',
-            borderRadius: '10px',
-            padding: '0.5rem',
-            cursor: 'pointer',
-            alignItems: 'center',
-            justifyContent: 'center'
-          }}
+          aria-label={isMobileMenuOpen ? 'Close menu' : 'Open menu'}
+          className="mobile-only bg-white/8 border border-brand-primary/35 text-white rounded-xl p-2 cursor-pointer items-center justify-center"
         >
-          {isMobileMenuOpen ? <X size={24} color="#0d9488" /> : <Menu size={24} color="#ffffff" />}
+          {isMobileMenuOpen ? <X size={24} className="text-brand-primary-light" /> : <Menu size={24} />}
         </button>
       </div>
 
       {/* Mobile Menu Dropdown Drawer */}
       {isMobileMenuOpen && (
-        <div className="mobile-only animate-slide-down" style={{
-          flexDirection: 'column',
-          backgroundColor: 'rgba(6, 16, 23, 0.98)',
-          backdropFilter: 'blur(20px)',
-          WebkitBackdropFilter: 'blur(20px)',
-          borderBottom: '1px solid rgba(13, 148, 136, 0.35)',
-          boxShadow: '0 12px 32px rgba(0, 0, 0, 0.5)',
-          padding: '1.25rem 1rem',
-          gap: '0.75rem'
-        }}>
-
-
-          {/* Mobile Nav Links */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '0.5rem' }}>
+        <div className="mobile-only animate-slide-down flex-col bg-surface-canvas/98 backdrop-blur-xl border-b border-brand-primary/35 shadow-2xl px-4 py-5 gap-3">
+          <div className="flex flex-col gap-2">
             <button
               onClick={() => handleNavClick('explore')}
-              className="btn btn-secondary"
-              style={{ justifyContent: 'flex-start', padding: '0.75rem 1rem', minHeight: '44px' }}
+              className="btn btn-secondary justify-start px-4 py-3 min-h-[44px]"
             >
-              <Calendar size={18} color="#0d9488" /> Explore Events
+              <Calendar size={18} className="text-brand-primary-light" /> Explore Events
             </button>
 
             <button
               onClick={() => handleNavClick('artists')}
-              className="btn btn-secondary"
-              style={{ justifyContent: 'flex-start', padding: '0.75rem 1rem' }}
+              className="btn btn-secondary justify-start px-4 py-3"
             >
-              <Music size={18} color="#0d9488" /> Artists Bookings
+              <Music size={18} className="text-brand-primary-light" /> Artists Bookings
             </button>
 
             {currentUser && (
               <>
                 <button
                   onClick={() => handleNavClick('my-tickets')}
-                  className="btn btn-secondary"
-                  style={{ justifyContent: 'flex-start', padding: '0.75rem 1rem' }}
+                  className="btn btn-secondary justify-start px-4 py-3"
                 >
-                  <User size={18} color="#2dd4bf" /> My Saved Tickets ({savedTicketsCount})
+                  <User size={18} className="text-brand-primary-light" /> My Saved Tickets ({savedTicketsCount})
                 </button>
 
                 <button
                   onClick={() => handleNavClick('unpaid-invoices')}
-                  className="btn btn-secondary"
-                  style={{ justifyContent: 'flex-start', padding: '0.75rem 1rem' }}
+                  className="btn btn-secondary justify-start px-4 py-3"
                 >
-                  <FileText size={18} color="#fbbf24" /> Unpaid Invoices
+                  <FileText size={18} className="text-brand-gold" /> Unpaid Invoices
                 </button>
               </>
             )}
@@ -442,85 +265,57 @@ export default function Navbar({
             {currentUser && (currentUser.role === 'organizer' || currentUser.role === 'admin') && (
               <button
                 onClick={() => handleNavClick('organizer')}
-                className="btn btn-secondary"
-                style={{ justifyContent: 'flex-start', padding: '0.75rem 1rem' }}
+                className="btn btn-secondary justify-start px-4 py-3"
               >
-                <Building2 size={18} color="#0d9488" /> Organizer Portal
+                <Building2 size={18} className="text-brand-primary-light" /> Organizer Portal
               </button>
             )}
 
             {currentUser && currentUser.role === 'admin' && (
               <button
                 onClick={() => handleNavClick('admin')}
-                className="btn btn-secondary"
-                style={{ justifyContent: 'flex-start', padding: '0.75rem 1rem' }}
+                className="btn btn-secondary justify-start px-4 py-3"
               >
-                <ShieldCheck size={18} color="#0d9488" /> Admin Console
+                <ShieldCheck size={18} className="text-brand-gold" /> Admin Console
               </button>
             )}
 
             {(!currentUser || currentUser.role === 'organizer' || currentUser.role === 'admin') && (
               <button
                 onClick={handleListEventClick}
-                className="btn btn-primary"
-                style={{ padding: '0.85rem 1rem', marginTop: '0.25rem', justifyContent: 'center' }}
+                className="btn btn-primary py-3.5 px-4 mt-1 justify-center"
               >
                 <PlusCircle size={18} /> List Your Event Live
               </button>
             )}
 
             {currentUser ? (
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.75rem 1rem', background: 'rgba(255, 255, 255, 0.05)', borderRadius: '10px', marginTop: '0.5rem', border: '1px solid rgba(255, 255, 255, 0.1)' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', color: '#fff', fontWeight: 600, fontSize: '0.88rem' }}>
+              <div className="flex items-center justify-between px-4 py-3 bg-white/5 rounded-xl mt-2 border border-white/10">
+                <div className="flex items-center gap-2.5 text-white font-semibold text-sm">
                   {showUserImage ? (
                     <img
                       src={userImgUrl}
                       alt={currentUser.fullName || currentUser.name || 'User Profile'}
                       onError={() => setImgError(true)}
-                      style={{
-                        width: '42px',
-                        height: '42px',
-                        borderRadius: '50%',
-                        objectFit: 'cover',
-                        border: currentUser.role === 'admin' ? '2px solid #c084fc' : currentUser.role === 'organizer' ? '2px solid #2dd4bf' : '2px solid #34d399',
-                        flexShrink: 0
-                      }}
+                      className={`w-10 h-10 rounded-full object-cover border-2 shrink-0 ${roleAccentBorder}`}
                     />
                   ) : (
                     <div
-                      style={{
-                        width: '42px',
-                        height: '42px',
-                        borderRadius: '50%',
-                        background: currentUser.role === 'admin' 
-                          ? 'linear-gradient(135deg, #a855f7, #6366f1)' 
-                          : currentUser.role === 'organizer' 
-                          ? 'linear-gradient(135deg, #0d9488, #059669)' 
-                          : 'linear-gradient(135deg, #059669, #047857)',
-                        border: currentUser.role === 'admin' ? '2px solid #c084fc' : currentUser.role === 'organizer' ? '2px solid #2dd4bf' : '2px solid #34d399',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        color: '#ffffff',
-                        fontWeight: 800,
-                        fontSize: '1rem',
-                        flexShrink: 0,
-                        letterSpacing: '0.5px'
-                      }}
+                      className={`w-10 h-10 rounded-full bg-brand-deep border-2 flex items-center justify-center text-white font-extrabold text-base shrink-0 ${roleAccentBorder}`}
                     >
                       {getInitials(currentUser)}
                     </div>
                   )}
                   <div>
-                    <div style={{ color: '#fff', fontWeight: 700 }}>{currentUser?.name || currentUser?.fullName || 'User'}</div>
-                    <div style={{ fontSize: '0.82rem', color: currentUser.role === 'admin' ? '#c084fc' : '#2dd4bf', textTransform: 'capitalize' }}>
+                    <div className="text-white font-bold">{currentUser?.name || currentUser?.fullName || 'User'}</div>
+                    <div className={`text-xs capitalize ${currentUser.role === 'admin' ? 'text-brand-gold' : 'text-brand-primary-light'}`}>
                       {currentUser?.role === 'admin' ? 'Super Admin' : currentUser?.role}
                     </div>
                   </div>
                 </div>
                 <button
                   onClick={() => { onLogout(); setIsMobileMenuOpen(false); }}
-                  style={{ background: 'rgba(239, 68, 68, 0.2)', border: '1px solid rgba(239, 68, 68, 0.4)', color: '#f87171', padding: '0.4rem 0.75rem', borderRadius: '6px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.35rem' }}
+                  className="bg-red-500/20 border border-red-500/40 text-red-400 px-3 py-1.5 rounded-lg cursor-pointer text-xs font-semibold flex items-center gap-1.5"
                 >
                   <LogOut size={14} /> Sign Out
                 </button>
@@ -528,8 +323,7 @@ export default function Navbar({
             ) : (
               <button
                 onClick={() => { onOpenAuthModal && onOpenAuthModal(); setIsMobileMenuOpen(false); }}
-                className="btn btn-primary"
-                style={{ padding: '0.85rem 1rem', marginTop: '0.5rem', justifyContent: 'center', background: 'linear-gradient(135deg, #0d9488, #059669)' }}
+                className="btn btn-primary py-3.5 px-4 mt-2 justify-center"
               >
                 <LogIn size={18} /> Sign In to Account
               </button>

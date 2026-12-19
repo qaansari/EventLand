@@ -7,6 +7,7 @@ using EventLand.Application.Interfaces;
 using EventLand.Domain.Entities;
 using EventLand.Domain.Enums;
 using EventLand.Domain.Exceptions;
+using EventLand.Domain.Services;
 using EventLand.Domain.StateMachines;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -663,7 +664,8 @@ public class AdminService : IAdminService
                     s.StartTimeUtc,
                     s.EndTimeUtc,
                     s.TicketTiers.Where(t => !t.IsDeleted).OrderBy(t => t.SortOrder).ThenBy(t => t.Price).Select(t => new TicketTierDto(t.Id, t.EventId, t.EventShowId, t.Name, t.Description, t.Price, t.AvailableQuantity, t.SoldCount, t.MaxPerOrder, t.SortOrder, t.RowRange, t.EffectiveStatus.ToString())).ToList(),
-                    s.IsClosed
+                    s.IsClosed,
+                    s.IsExpired || ExpirationPolicy.CanExpireShow(s, DateTimeOffset.UtcNow)
                 )).ToList(),
                 e.EventType,
                 e.VenueEnvironment,
@@ -897,6 +899,9 @@ public class AdminService : IAdminService
         if (ev is null)
             throw new KeyNotFoundException($"Event with ID '{id}' not found or access denied.");
 
+        var now = DateTimeOffset.UtcNow;
+        ev.EnsureNotExpired(now, nameof(UpdateEventAsync));
+
         // Duplication checks on incoming shows and ticket tiers
         if (dto.Shows is not null && dto.Shows.Any())
         {
@@ -927,6 +932,13 @@ public class AdminService : IAdminService
 
         Enum.TryParse<TicketingType>(dto.TicketingType, true, out var ticketingType);
         Enum.TryParse<EventStatus>(dto.Status, true, out var status);
+
+        if (status == EventStatus.Expired)
+        {
+            ev.ExpireEvent(now);
+            foreach (var s in ev.Shows.Where(x => !x.IsDeleted))
+                s.ExpireShow(now);
+        }
 
         if (dto.CountryId.HasValue && dto.CountryId.Value > 0) ev.CountryId = dto.CountryId.Value;
         if (dto.CityId.HasValue && dto.CityId.Value > 0) ev.CityId = dto.CityId.Value;
@@ -1178,7 +1190,8 @@ public class AdminService : IAdminService
             s.TicketTiers.OrderBy(t => t.SortOrder).Select(t => new TicketTierDto(
                 t.Id, t.EventId, t.EventShowId, t.Name, t.Description, t.Price, t.AvailableQuantity, t.SoldCount, t.MaxPerOrder, t.SortOrder, t.RowRange, t.EffectiveStatus.ToString()
             )).ToList(),
-            s.IsClosed
+            s.IsClosed,
+            s.IsExpired || ExpirationPolicy.CanExpireShow(s, DateTimeOffset.UtcNow)
         )).ToList();
     }
 
@@ -1201,7 +1214,7 @@ public class AdminService : IAdminService
                 t.Id, t.EventId, t.EventShowId, t.Name, t.Description, t.Price, t.AvailableQuantity, t.SoldCount, t.MaxPerOrder, t.SortOrder, t.RowRange, t.EffectiveStatus.ToString()
             )).ToList();
 
-        return new EventShowDto(show.Id, show.EventId, show.ShowTitle, show.StartTimeUtc, show.EndTimeUtc, tiers, show.IsClosed);
+        return new EventShowDto(show.Id, show.EventId, show.ShowTitle, show.StartTimeUtc, show.EndTimeUtc, tiers, show.IsClosed, show.IsExpired || ExpirationPolicy.CanExpireShow(show, DateTimeOffset.UtcNow));
     }
 
     public async Task<EventShowDto> CreateEventShowAsync(CreateEventShowDto dto, int? organizerId = null)
@@ -1257,6 +1270,10 @@ public class AdminService : IAdminService
         if (organizerId.HasValue && show.Event.OrganizerId != organizerId.Value)
             throw new UnauthorizedAccessException("Access denied to this event.");
 
+        var now = DateTimeOffset.UtcNow;
+        show.EnsureNotExpired(nameof(UpdateEventShowAsync));
+        show.Event.EnsureNotExpired(now, nameof(UpdateEventShowAsync));
+
         if (dto.StartTimeUtc >= dto.EndTimeUtc)
             throw new InvalidOperationException("Show start time must be before show end time.");
 
@@ -1283,7 +1300,7 @@ public class AdminService : IAdminService
             .Select(t => new TicketTierDto(t.Id, t.EventId, t.EventShowId, t.Name, t.Description, t.Price, t.AvailableQuantity, t.SoldCount, t.MaxPerOrder, t.SortOrder, t.RowRange, t.EffectiveStatus.ToString()))
             .ToListAsync();
 
-        return new EventShowDto(show.Id, show.EventId, show.ShowTitle, show.StartTimeUtc, show.EndTimeUtc, tiers, show.IsClosed);
+        return new EventShowDto(show.Id, show.EventId, show.ShowTitle, show.StartTimeUtc, show.EndTimeUtc, tiers, show.IsClosed, show.IsExpired || ExpirationPolicy.CanExpireShow(show, now));
     }
 
     public async Task<bool> DeleteEventShowAsync(int id, int? organizerId = null)
@@ -1643,12 +1660,20 @@ public class AdminService : IAdminService
 
     public async Task<TicketTierDto> UpdateTicketTierAsync(int id, UpdateTicketTierDto dto, int? organizerId = null)
     {
-        var tier = await _context.TicketTiers.Include(t => t.Event).FirstOrDefaultAsync(t => t.Id == id && !t.IsDeleted);
+        var tier = await _context.TicketTiers
+            .Include(t => t.Event)
+            .Include(t => t.EventShow)
+            .FirstOrDefaultAsync(t => t.Id == id && !t.IsDeleted);
         if (tier is null)
             throw new KeyNotFoundException($"Ticket tier '{id}' not found.");
 
         if (organizerId.HasValue && tier.Event.OrganizerId != organizerId.Value)
             throw new UnauthorizedAccessException("Access denied to this event.");
+
+        var now = DateTimeOffset.UtcNow;
+        tier.EnsureNotExpired(nameof(UpdateTicketTierAsync));
+        tier.Event.EnsureNotExpired(now, nameof(UpdateTicketTierAsync));
+        tier.EventShow?.EnsureNotExpired(nameof(UpdateTicketTierAsync));
 
         int? targetShowId = dto.EventShowId.HasValue && dto.EventShowId.Value > 0 ? dto.EventShowId.Value : tier.EventShowId;
         if (!targetShowId.HasValue)
@@ -1675,7 +1700,7 @@ public class AdminService : IAdminService
             var cleanStatus = dto.Status.Replace(" ", "");
             if (Enum.TryParse<TicketTierStatus>(cleanStatus, true, out var parsedUpdateStatus))
             {
-                tier.Status = parsedUpdateStatus;
+                tier.SetStatus(parsedUpdateStatus, tier.Event, tier.EventShow, now);
             }
         }
 
@@ -1838,6 +1863,10 @@ public class AdminService : IAdminService
         if (organizerId.HasValue && show.Event.OrganizerId != organizerId.Value)
             throw new UnauthorizedAccessException("Access denied to this event.");
 
+        var now = DateTimeOffset.UtcNow;
+        show.EnsureNotExpired(nameof(UpdateEventShowAsync));
+        show.Event.EnsureNotExpired(now, nameof(UpdateEventShowAsync));
+
         if (isClosed)
             show.CloseShow();
         else
@@ -1851,12 +1880,46 @@ public class AdminService : IAdminService
             .Select(t => new TicketTierDto(t.Id, t.EventId, t.EventShowId, t.Name, t.Description, t.Price, t.AvailableQuantity, t.SoldCount, t.MaxPerOrder, t.SortOrder, t.RowRange, t.EffectiveStatus.ToString()))
             .ToListAsync();
 
-        return new EventShowDto(show.Id, show.EventId, show.ShowTitle, show.StartTimeUtc, show.EndTimeUtc, tiers, show.IsClosed);
+        return new EventShowDto(show.Id, show.EventId, show.ShowTitle, show.StartTimeUtc, show.EndTimeUtc, tiers, show.IsClosed, show.IsExpired || ExpirationPolicy.CanExpireShow(show, DateTimeOffset.UtcNow));
+    }
+
+    public async Task<EventShowDto> ExpireEventShowAsync(int id, int? organizerId = null)
+    {
+        var show = await _context.EventShows
+            .Include(s => s.Event)
+            .Include(s => s.TicketTiers.Where(t => !t.IsDeleted))
+            .FirstOrDefaultAsync(s => s.Id == id && !s.IsDeleted);
+        if (show is null)
+            throw new KeyNotFoundException($"Event show '{id}' not found.");
+
+        if (organizerId.HasValue && show.Event.OrganizerId != organizerId.Value)
+            throw new UnauthorizedAccessException("Access denied to this event.");
+
+        var now = DateTimeOffset.UtcNow;
+        show.ExpireShow(now);
+
+        foreach (var tier in show.TicketTiers)
+        {
+            tier.ExpireTier(show.Event, show, now);
+        }
+
+        await _context.SaveChangesAsync();
+        await _cacheService.ClearEventCacheAsync(show.EventId);
+
+        var tiers = show.TicketTiers
+            .OrderBy(t => t.SortOrder)
+            .Select(t => new TicketTierDto(t.Id, t.EventId, t.EventShowId, t.Name, t.Description, t.Price, t.AvailableQuantity, t.SoldCount, t.MaxPerOrder, t.SortOrder, t.RowRange, t.EffectiveStatus.ToString()))
+            .ToList();
+
+        return new EventShowDto(show.Id, show.EventId, show.ShowTitle, show.StartTimeUtc, show.EndTimeUtc, tiers, show.IsClosed, show.IsExpired);
     }
 
     public async Task<TicketTierDto> UpdateTicketTierStatusAsync(int id, string status, int? organizerId = null)
     {
-        var tier = await _context.TicketTiers.Include(t => t.Event).FirstOrDefaultAsync(t => t.Id == id && !t.IsDeleted);
+        var tier = await _context.TicketTiers
+            .Include(t => t.Event)
+            .Include(t => t.EventShow)
+            .FirstOrDefaultAsync(t => t.Id == id && !t.IsDeleted);
         if (tier is null)
             throw new KeyNotFoundException($"Ticket tier '{id}' not found.");
 
@@ -1865,9 +1928,28 @@ public class AdminService : IAdminService
 
         var cleanStatus = (status ?? "").Replace(" ", "");
         if (!Enum.TryParse<TicketTierStatus>(cleanStatus, true, out var parsedStatus))
-            throw new InvalidOperationException($"Invalid tier status '{status}'. Valid statuses are: Available, SoldOut, Closed.");
+            throw new InvalidOperationException($"Invalid tier status '{status}'. Valid statuses are: Available, SoldOut, Closed, Expired.");
 
-        tier.SetStatus(parsedStatus);
+        tier.SetStatus(parsedStatus, tier.Event, tier.EventShow, DateTimeOffset.UtcNow);
+        await _context.SaveChangesAsync();
+        await _cacheService.ClearEventCacheAsync(tier.EventId);
+
+        return new TicketTierDto(tier.Id, tier.EventId, tier.EventShowId, tier.Name, tier.Description, tier.Price, tier.AvailableQuantity, tier.SoldCount, tier.MaxPerOrder, tier.SortOrder, tier.RowRange, tier.EffectiveStatus.ToString());
+    }
+
+    public async Task<TicketTierDto> ExpireTicketTierAsync(int id, int? organizerId = null)
+    {
+        var tier = await _context.TicketTiers
+            .Include(t => t.Event)
+            .Include(t => t.EventShow)
+            .FirstOrDefaultAsync(t => t.Id == id && !t.IsDeleted);
+        if (tier is null)
+            throw new KeyNotFoundException($"Ticket tier '{id}' not found.");
+
+        if (organizerId.HasValue && tier.Event.OrganizerId != organizerId.Value)
+            throw new UnauthorizedAccessException("Access denied to this event.");
+
+        tier.ExpireTier(tier.Event, tier.EventShow, DateTimeOffset.UtcNow);
         await _context.SaveChangesAsync();
         await _cacheService.ClearEventCacheAsync(tier.EventId);
 
@@ -1887,6 +1969,37 @@ public class AdminService : IAdminService
             ev.CloseEvent();
         else
             ev.ReopenEvent();
+        await _context.SaveChangesAsync();
+        await _cacheService.ClearEventCacheAsync(id);
+
+        return await GetEventDetailDtoAsync(id);
+    }
+
+    public async Task<EventDetailDto> ExpireEventAsync(int id, int? organizerId = null)
+    {
+        var ev = await _context.Events
+            .Include(e => e.Shows.Where(s => !s.IsDeleted))
+            .Include(e => e.TicketTiers.Where(t => !t.IsDeleted))
+            .FirstOrDefaultAsync(e => e.Id == id && !e.IsDeleted);
+        if (ev is null)
+            throw new KeyNotFoundException($"Event '{id}' not found.");
+
+        if (organizerId.HasValue && ev.OrganizerId != organizerId.Value)
+            throw new UnauthorizedAccessException("Access denied to this event.");
+
+        var now = DateTimeOffset.UtcNow;
+        ev.ExpireEvent(now);
+
+        foreach (var show in ev.Shows)
+        {
+            show.ExpireShow(now);
+        }
+
+        foreach (var tier in ev.TicketTiers)
+        {
+            tier.ExpireTier(ev, tier.EventShow, now);
+        }
+
         await _context.SaveChangesAsync();
         await _cacheService.ClearEventCacheAsync(id);
 
@@ -2386,7 +2499,8 @@ public class AdminService : IAdminService
                 s.StartTimeUtc,
                 s.EndTimeUtc,
                 s.TicketTiers.Where(t => !t.IsDeleted).OrderBy(t => t.SortOrder).ThenBy(t => t.Price).Select(t => new TicketTierDto(t.Id, t.EventId, t.EventShowId, t.Name, t.Description, t.Price, t.AvailableQuantity, t.SoldCount, t.MaxPerOrder, t.SortOrder, t.RowRange, t.EffectiveStatus.ToString())).ToList(),
-                s.IsClosed
+                s.IsClosed,
+                s.IsExpired || ExpirationPolicy.CanExpireShow(s, DateTimeOffset.UtcNow)
             )).ToList(),
             ev.TicketTiers.Where(t => !t.IsDeleted).OrderBy(t => t.SortOrder).ThenBy(t => t.Price).Select(t => new TicketTierDto(t.Id, t.EventId, t.EventShowId, t.Name, t.Description, t.Price, t.AvailableQuantity, t.SoldCount, t.MaxPerOrder, t.SortOrder, t.RowRange, t.EffectiveStatus.ToString())).ToList(),
             ev.SeatingZones.Select(z => new SeatingZoneDto(z.Id, z.EventId, z.Zone, z.Rows, z.Cols, z.Price, z.TotalCapacity, z.SortOrder, z.LayoutJson, z.Seats.Select(s => new SeatDto(s.Id, s.ZoneId, s.Row, s.Col, s.Label, s.Status.ToString(), s.Price)).ToList())).ToList(),

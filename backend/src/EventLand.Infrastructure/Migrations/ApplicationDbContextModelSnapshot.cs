@@ -1095,6 +1095,9 @@ namespace EventLand.Infrastructure.Migrations
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("IsExpired")
+                        .HasColumnType("bit");
+
                     b.Property<string>("ShowTitle")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -2398,7 +2401,7 @@ namespace EventLand.Infrastructure.Migrations
                             FullName = "Super Admin",
                             IsActive = true,
                             IsDeleted = false,
-                            PasswordHash = "AQAAAAIAAYagAAAAEDFM8Z0H4wT7keWW/msZS90L5GD0BLrawjhwQM5dvpPA9Tm1OZMA9hJthKSmIkDjnA==",
+                            PasswordHash = "AQAAAAIAAYagAAAAEA0A0db0OACwbn1FRIuRvBg5nBuY7jJQYHli0G2q11DxsribWzQT3V46UefRpCLPlw==",
                             PhoneNumber = "+923312541767",
                             RoleId = 1,
                             UpdatedAt = new DateTimeOffset(new DateTime(2026, 1, 1, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0))

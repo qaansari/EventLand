@@ -6,5 +6,6 @@ public enum EventStatus
     SellingFast,
     SoldOut,
     Upcoming,
-    Closed
+    Closed,
+    Expired
 }

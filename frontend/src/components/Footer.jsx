@@ -16,7 +16,7 @@ export default function Footer({ onSelectCity, onNavigatePrivacyPolicy }) {
   // Dynamic state loaded from Database/API
   const [footerData, setFooterData] = useState({
     brandName: 'Event Land',
-    tagline: "Event Land is a single, user-friendly platform, we link fans, artists, and organizers for everything from comedy nights to concerts. 🎵🎭",
+    tagline: 'Event Land is a single, user-friendly platform linking fans, artists, and organizers for concerts, comedy nights, and live cultural experiences.',
     phone: '+92 307 9353185',
     email: 'support@eventland.pk',
     copyrightText: '© 2026 Event Land Pakistan. All rights reserved.',
@@ -25,23 +25,23 @@ export default function Footer({ onSelectCity, onNavigatePrivacyPolicy }) {
     organizerSupportUrl: '#',
     faqs: [
       {
-        q: "How do I book tickets on Event Land?",
-        a: "Browse events on Event Land, select your desired city and ticket tier or interactive seat, and pay securely via JazzCash, EasyPaisa, bank transfer, or card. Your official digital E-Ticket with QR code is generated instantly."
+        q: 'How do I book tickets on Event Land?',
+        a: 'Browse events on Event Land, select your desired city and ticket tier or interactive seat, and pay securely via JazzCash, EasyPaisa, bank transfer, or card. Your official digital E-Ticket with QR code is generated instantly.'
       },
       {
         q: "What is Event Land's refund policy?",
-        a: "Tickets are non-refundable unless an event is cancelled or rescheduled. If an event is cancelled, full refunds are issued within 5 business days."
+        a: 'Tickets are non-refundable unless an event is cancelled or rescheduled. If an event is cancelled, full refunds are issued within 5 business days.'
       },
       {
-        q: "Which major Pakistani cities are covered?",
-        a: "Event Land features live concerts, comedy shows, bazaars, and theatre across Karachi, Lahore, Islamabad, Rawalpindi, Multan, Faisalabad, and Hyderabad."
+        q: 'Which major Pakistani cities are covered?',
+        a: 'Event Land features live concerts, comedy shows, bazaars, and theatre across Karachi, Lahore, Islamabad, Rawalpindi, Multan, Faisalabad, and Hyderabad.'
       },
       {
-        q: "Can I list my own event and sell tickets?",
+        q: 'Can I list my own event and sell tickets?',
         a: "Yes! Event organizers can list their event using our instant 'List Your Event' portal, set ticket tiers, and start selling tickets to audiences across Pakistan immediately."
       }
     ],
-    majorCities: ["Karachi", "Lahore", "Islamabad", "Rawalpindi", "Multan", "Faisalabad"]
+    majorCities: ['Karachi', 'Lahore', 'Islamabad', 'Rawalpindi', 'Multan', 'Faisalabad']
   });
 
   useEffect(() => {
@@ -67,16 +67,15 @@ export default function Footer({ onSelectCity, onNavigatePrivacyPolicy }) {
           }
         })
         .catch((err) => {
-          console.warn("Using fallback footer data. Backend fetch note:", err.message);
+          console.warn('Using fallback footer data. Backend fetch note:', err.message);
         });
     };
 
     loadFooterData();
 
-    // Listen for realtime FAQ updates from admin actions
     const handleFaqsUpdated = (e) => {
       if (e?.detail?.faqs && Array.isArray(e.detail.faqs)) {
-        setFooterData(prev => ({
+        setFooterData((prev) => ({
           ...prev,
           faqs: e.detail.faqs
         }));
@@ -95,7 +94,6 @@ export default function Footer({ onSelectCity, onNavigatePrivacyPolicy }) {
     };
   }, []);
 
-  // Synchronize captcha token across app
   useEffect(() => {
     const handleVerified = (e) => {
       if (e.detail?.token) setNewsletterCaptcha(e.detail.token);
@@ -118,7 +116,7 @@ export default function Footer({ onSelectCity, onNavigatePrivacyPolicy }) {
     try {
       await new Promise((res) => setTimeout(res, 600));
       setSubscribedToast(true);
-      showSuccess('Subscribed 📧', `Subscribed ${newsletterEmail} to ${footerData.brandName} newsletter updates!`);
+      showSuccess('Subscribed', `Subscribed ${newsletterEmail} to ${footerData.brandName} newsletter updates!`);
       setNewsletterEmail('');
       setTimeout(() => setSubscribedToast(false), 3000);
     } finally {
@@ -127,61 +125,31 @@ export default function Footer({ onSelectCity, onNavigatePrivacyPolicy }) {
   };
 
   return (
-    <footer style={{
-      backgroundColor: '#040812',
-      borderTop: '1px solid rgba(13, 148, 136, 0.3)',
-      boxShadow: '0 -10px 40px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(45, 212, 191, 0.15)',
-      marginTop: '4.5rem',
-      paddingTop: '4rem',
-      paddingBottom: '2.5rem',
-      color: '#94a3b8'
-    }}>
+    <footer className="bg-[#040a10] border-t border-brand-primary/30 shadow-[0_-10px_40px_rgba(0,0,0,0.5)] mt-18 pt-16 pb-10 text-slate-400">
       <div className="container">
         {/* FAQ Section Loaded From Database */}
-        <div style={{ marginBottom: '3.5rem' }}>
-          <h2 style={{ fontSize: '1.6rem', fontWeight: 800, color: '#fff', marginBottom: '1.5rem', textAlign: 'center' }}>
+        <div className="mb-14">
+          <h2 className="text-2xl font-extrabold text-white mb-6 text-center">
             Frequently Asked Questions
           </h2>
-          <div style={{ maxWidth: '800px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+          <div className="max-w-[800px] mx-auto flex flex-col gap-3">
             {footerData.faqs.map((faq, idx) => (
               <div
                 key={faq.id || idx}
-                style={{
-                  backgroundColor: '#10192d',
-                  border: '1px solid rgba(13, 148, 136, 0.15)',
-                  borderRadius: '12px',
-                  overflow: 'hidden'
-                }}
+                className="bg-surface-elevated border border-brand-primary/20 rounded-xl overflow-hidden transition-colors hover:border-brand-primary/40"
               >
                 <button
                   onClick={() => setOpenFaq(openFaq === idx ? null : idx)}
-                  style={{
-                    width: '100%',
-                    padding: '1rem 1.25rem',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    backgroundColor: 'transparent',
-                    border: 'none',
-                    color: '#fff',
-                    fontWeight: 700,
-                    fontSize: '0.95rem',
-                    textAlign: 'left',
-                    cursor: 'pointer'
-                  }}
+                  className="w-full px-5 py-4 flex justify-between items-center bg-transparent border-0 text-white font-bold text-[15px] text-left cursor-pointer"
                 >
                   <span>{faq.q || faq.question}</span>
                   <ChevronDown
                     size={18}
-                    style={{
-                      transform: openFaq === idx ? 'rotate(180deg)' : 'rotate(0deg)',
-                      transition: 'transform 0.2s ease',
-                      color: '#0d9488'
-                    }}
+                    className={`text-brand-primary-light shrink-0 transition-transform duration-200 ${openFaq === idx ? 'rotate-180' : ''}`}
                   />
                 </button>
                 {openFaq === idx && (
-                  <div style={{ padding: '0 1.25rem 1.25rem', color: '#94a3b8', fontSize: '0.88rem', lineHeight: 1.5 }}>
+                  <div className="px-5 pb-5 text-slate-400 text-sm leading-relaxed">
                     {faq.a || faq.answer}
                   </div>
                 )}
@@ -191,37 +159,31 @@ export default function Footer({ onSelectCity, onNavigatePrivacyPolicy }) {
         </div>
 
         {/* Footer Grid Loaded From Database */}
-        <div className="footer-grid" style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-          gap: '2.5rem',
-          paddingBottom: '2.5rem',
-          borderBottom: '1px solid rgba(255, 255, 255, 0.08)'
-        }}>
-          {/* Brand */}
+        <div className="footer-grid grid grid-cols-1 md:grid-cols-3 gap-10 pb-10 border-b border-white/10">
+          {/* Brand (Untouched Icon) */}
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1rem' }}>
+            <div className="flex items-center gap-3 mb-4">
               <img
                 src="/logo-icon.png"
                 alt="EventLand Icon"
-                style={{ height: '38px', width: 'auto' }}
+                className="h-[38px] w-auto"
               />
-              <span style={{ fontSize: '1.35rem', fontWeight: 900, color: '#fff', textTransform: 'capitalize' }}>
-                Event <span style={{ color: '#10b981' }}>Land</span>
+              <span className="text-xl font-black text-white capitalize">
+                Event <span className="text-brand-primary-light">Land</span>
               </span>
             </div>
-            <p style={{ fontSize: '0.85rem', lineHeight: 1.5, marginBottom: '1rem' }}>
+            <p className="text-sm leading-relaxed mb-4 text-slate-400">
               {footerData.tagline}
             </p>
-            <div style={{ fontSize: '0.8rem', color: '#cbd5e1', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+            <div className="text-xs text-slate-300 flex flex-col gap-1.5">
               {footerData.phone && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                  <Phone size={14} color="#0d9488" /> {footerData.phone}
+                <div className="flex items-center gap-2">
+                  <Phone size={14} className="text-brand-primary-light" /> {footerData.phone}
                 </div>
               )}
               {footerData.email && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                  <Mail size={14} color="#0d9488" /> {footerData.email}
+                <div className="flex items-center gap-2">
+                  <Mail size={14} className="text-brand-primary-light" /> {footerData.email}
                 </div>
               )}
             </div>
@@ -229,8 +191,8 @@ export default function Footer({ onSelectCity, onNavigatePrivacyPolicy }) {
 
           {/* Quick Cities */}
           <div>
-            <h4 style={{ color: '#fff', fontWeight: 700, marginBottom: '1rem', fontSize: '0.95rem' }}>Major Cities</h4>
-            <ul style={{ listStyle: 'none', display: 'flex', flexDirection: 'column', gap: '0.5rem', fontSize: '0.88rem' }}>
+            <h4 className="text-white font-bold mb-4 text-sm uppercase tracking-wider">Major Cities</h4>
+            <ul className="list-none flex flex-col gap-2 text-sm">
               {footerData.majorCities.map((city) => (
                 <li key={city}>
                   <a
@@ -239,9 +201,7 @@ export default function Footer({ onSelectCity, onNavigatePrivacyPolicy }) {
                       e.preventDefault();
                       onSelectCity(city);
                     }}
-                    style={{ color: '#94a3b8', textDecoration: 'none', transition: 'color 0.2s' }}
-                    onMouseEnter={(e) => (e.target.style.color = '#0d9488')}
-                    onMouseLeave={(e) => (e.target.style.color = '#94a3b8')}
+                    className="text-slate-400 hover:text-brand-primary-light no-underline transition-colors"
                   >
                     Events in {city}
                   </a>
@@ -252,40 +212,23 @@ export default function Footer({ onSelectCity, onNavigatePrivacyPolicy }) {
 
           {/* Newsletter */}
           <div className="footer-newsletter">
-            <h4 style={{ color: '#fff', fontWeight: 700, marginBottom: '1rem', fontSize: '0.95rem' }}>Stay Updated</h4>
-            <p style={{ fontSize: '0.82rem', marginBottom: '1rem' }}>
+            <h4 className="text-white font-bold mb-4 text-sm uppercase tracking-wider">Stay Updated</h4>
+            <p className="text-xs mb-4 text-slate-400">
               Subscribe to receive instant alerts on upcoming concerts and early bird ticket drops.
             </p>
-            <form onSubmit={handleSubscribe} style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-              <div style={{ display: 'flex', gap: '0.5rem' }}>
+            <form onSubmit={handleSubscribe} className="flex flex-col gap-2">
+              <div className="flex gap-2">
                 <input
                   type="email"
                   placeholder="Enter your email"
                   value={newsletterEmail}
                   onChange={(e) => setNewsletterEmail(e.target.value)}
-                  style={{
-                    backgroundColor: '#10192d',
-                    border: '1px solid rgba(13, 148, 136, 0.25)',
-                    borderRadius: '8px',
-                    padding: '0.5rem 0.75rem',
-                    color: '#fff',
-                    fontSize: '0.82rem',
-                    outline: 'none',
-                    flexGrow: 1
-                  }}
+                  className="bg-surface-elevated border border-brand-primary/30 rounded-lg px-3 py-2 text-white text-xs outline-none flex-grow focus:border-brand-primary-light"
                 />
                 <button
                   type="submit"
                   disabled={isSubscribing}
-                  className="btn btn-primary"
-                  style={{
-                    padding: '0.5rem 0.85rem',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    cursor: isSubscribing ? 'not-allowed' : 'pointer',
-                    opacity: isSubscribing ? 0.75 : 1
-                  }}
+                  className="btn btn-primary px-3.5 py-2 inline-flex items-center justify-center disabled:opacity-75"
                 >
                   {isSubscribing ? <RefreshCw size={15} className="animate-spin" /> : <Send size={15} />}
                 </button>
@@ -300,25 +243,17 @@ export default function Footer({ onSelectCity, onNavigatePrivacyPolicy }) {
               />
             </form>
             {subscribedToast && (
-              <span style={{ display: 'block', color: '#2dd4bf', fontSize: '0.75rem', marginTop: '0.5rem' }}>
-                ✓ Subscribed! You will receive upcoming event drops.
+              <span className="block text-brand-primary-light text-xs mt-2">
+                Subscribed! You will receive upcoming event drops.
               </span>
             )}
           </div>
         </div>
 
         {/* Bottom Copyright */}
-        <div className="footer-bottom" style={{
-          paddingTop: '1.5rem',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '1rem',
-          fontSize: '0.8rem'
-        }}>
+        <div className="footer-bottom pt-6 flex justify-between items-center flex-wrap gap-4 text-xs">
           <span>{footerData.copyrightText}</span>
-          <div style={{ display: 'flex', gap: '1.25rem' }}>
+          <div className="flex gap-5">
             <a
               href="/privacy"
               onClick={(e) => {
@@ -327,14 +262,16 @@ export default function Footer({ onSelectCity, onNavigatePrivacyPolicy }) {
                   onNavigatePrivacyPolicy();
                 }
               }}
-              style={{ color: '#94a3b8', textDecoration: 'none', transition: 'color 0.15s ease' }}
-              onMouseEnter={(e) => e.currentTarget.style.color = '#2dd4bf'}
-              onMouseLeave={(e) => e.currentTarget.style.color = '#94a3b8'}
+              className="text-slate-400 hover:text-brand-primary-light no-underline transition-colors"
             >
               Privacy Policy
             </a>
-            <a href={footerData.termsOfServiceUrl || '#'} style={{ color: '#94a3b8', textDecoration: 'none' }}>Terms of Service</a>
-            <a href={footerData.organizerSupportUrl || '#'} style={{ color: '#94a3b8', textDecoration: 'none' }}>Organizer Support</a>
+            <a href={footerData.termsOfServiceUrl || '#'} className="text-slate-400 hover:text-brand-primary-light no-underline transition-colors">
+              Terms of Service
+            </a>
+            <a href={footerData.organizerSupportUrl || '#'} className="text-slate-400 hover:text-brand-primary-light no-underline transition-colors">
+              Organizer Support
+            </a>
           </div>
         </div>
       </div>

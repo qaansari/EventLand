@@ -2,6 +2,8 @@ namespace EventLand.Domain.Entities;
 
 using EventLand.Domain.Common;
 using EventLand.Domain.Enums;
+using EventLand.Domain.Exceptions;
+using EventLand.Domain.Services;
 
 /// <summary>
 /// Core event entity.
@@ -78,22 +80,69 @@ public class Event : BaseEntity
     // Behavior & State Management Methods
     public void CloseEvent()
     {
+        EnsureNotExpired(DateTimeOffset.UtcNow, nameof(CloseEvent));
         Status = EventStatus.Closed;
     }
 
-    public void ReopenEvent()
+    public void ReopenEvent(DateTimeOffset? now = null)
     {
+        var currentTime = now ?? DateTimeOffset.UtcNow;
+        EnsureNotExpired(currentTime, nameof(ReopenEvent));
+        if (ExpirationPolicy.CanExpireEvent(this, currentTime))
+        {
+            throw new InvalidStateTransitionException(
+                entityName: nameof(Event),
+                fromState: Status.ToString(),
+                toState: nameof(EventStatus.Live),
+                trigger: nameof(ReopenEvent),
+                message: $"Event '{Title}' has already concluded and cannot be reopened.");
+        }
         Status = EventStatus.Live;
     }
 
     public void Publish()
     {
+        EnsureNotExpired(DateTimeOffset.UtcNow, "Publish");
         IsPublished = true;
     }
 
     public void Unpublish()
     {
+        EnsureNotExpired(DateTimeOffset.UtcNow, "Unpublish");
         IsPublished = false;
+    }
+
+    public void EnsureNotExpired(DateTimeOffset now, string trigger = "Modify")
+    {
+        if (Status == EventStatus.Expired)
+        {
+            throw new InvalidStateTransitionException(
+                entityName: nameof(Event),
+                fromState: nameof(EventStatus.Expired),
+                toState: nameof(EventStatus.Expired),
+                trigger: trigger,
+                message: $"Event '{Title}' is expired and cannot be reopened or modified.");
+        }
+    }
+
+    public void ExpireEvent(DateTimeOffset? now = null)
+    {
+        var currentTime = now ?? DateTimeOffset.UtcNow;
+        if (Status == EventStatus.Expired)
+            return;
+
+        if (!ExpirationPolicy.CanExpireEvent(this, currentTime))
+        {
+            var effectiveEnd = ExpirationPolicy.GetEffectiveEnd(this);
+            throw new InvalidStateTransitionException(
+                entityName: nameof(Event),
+                fromState: Status.ToString(),
+                toState: nameof(EventStatus.Expired),
+                trigger: "ExpireEvent",
+                message: $"Event '{Title}' cannot be marked expired before its scheduled end time ({effectiveEnd:O}).");
+        }
+
+        Status = EventStatus.Expired;
     }
 
     public void RecomputeDynamicStatus(double sellingFastThreshold = 0.8)
@@ -103,8 +152,8 @@ public class Event : BaseEntity
 
     public void RecomputeDynamicStatus(IEnumerable<TicketTier>? tiers, double sellingFastThreshold = 0.8)
     {
-        // Preserve intentional administrative or pre-launch statuses
-        if (Status == EventStatus.Closed || Status == EventStatus.Upcoming)
+        // Preserve intentional administrative, terminal, or pre-launch statuses
+        if (Status == EventStatus.Closed || Status == EventStatus.Upcoming || Status == EventStatus.Expired)
             return;
 
         var candidateTiers = (tiers ?? TicketTiers)?.Where(t => !t.IsDeleted).ToList();

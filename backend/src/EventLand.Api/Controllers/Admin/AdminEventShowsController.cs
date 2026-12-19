@@ -4,6 +4,7 @@ using EventLand.Api.Extensions;
 using EventLand.Application.Common;
 using EventLand.Application.Dtos;
 using EventLand.Application.Interfaces;
+using EventLand.Domain.Exceptions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -52,6 +53,10 @@ public class AdminEventShowsController : ControllerBase
             var created = await _adminService.CreateEventShowAsync(dto, scopedOrgId);
             return Ok(created);
         }
+        catch (InvalidStateTransitionException ex)
+        {
+            return Conflict(new { message = ex.Message, code = "STATE_TRANSITION_REJECTED" });
+        }
         catch (InvalidOperationException ex)
         {
             return BadRequest(new { message = ex.Message });
@@ -76,6 +81,10 @@ public class AdminEventShowsController : ControllerBase
         {
             var updated = await _adminService.UpdateEventShowAsync(id, dto, scopedOrgId);
             return Ok(updated);
+        }
+        catch (InvalidStateTransitionException ex)
+        {
+            return Conflict(new { message = ex.Message, code = "STATE_TRANSITION_REJECTED" });
         }
         catch (InvalidOperationException ex)
         {
@@ -112,6 +121,35 @@ public class AdminEventShowsController : ControllerBase
         {
             var updated = await _adminService.ToggleCloseEventShowAsync(id, isClosed, scopedOrgId);
             return Ok(updated);
+        }
+        catch (InvalidStateTransitionException ex)
+        {
+            return Conflict(new { message = ex.Message, code = "STATE_TRANSITION_REJECTED" });
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    [HttpPost("{id:int}/expire")]
+    public async Task<ActionResult<EventShowDto>> ExpireEventShow(int id)
+    {
+        int? scopedOrgId = User.IsAdmin() ? null : User.GetOrganizerId();
+        if (!User.IsAdmin() && !scopedOrgId.HasValue) return Forbid();
+
+        try
+        {
+            var updated = await _adminService.ExpireEventShowAsync(id, scopedOrgId);
+            return Ok(updated);
+        }
+        catch (InvalidStateTransitionException ex)
+        {
+            return Conflict(new { message = ex.Message, code = "STATE_TRANSITION_REJECTED" });
         }
         catch (KeyNotFoundException ex)
         {

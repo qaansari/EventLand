@@ -2,6 +2,14 @@ import React, { useState, useReducer, useEffect, useMemo } from 'react';
 import { adminFeedbackReducer, initialAdminFeedbackState } from '../machines/adminFeedbackReducer';
 import { gateScannerReducer, initialGateScannerState } from '../machines/gateScannerReducer';
 import {
+  isEventExpired,
+  isShowExpired,
+  isTierExpired,
+  canExpireAt,
+  EXPIRED_BADGE_STYLE,
+  LOCKED_BUTTON_STYLE
+} from '../utils/statusStyles';
+import {
   ShieldCheck,
   Ticket,
   Users,
@@ -761,6 +769,10 @@ export default function AdminDashboard({ onSelectEvent, currentUser = null, onUp
   };
 
   const handleToggleCloseEvent = async (ev) => {
+    if (isEventExpired(ev)) {
+      showError('Event Expired', 'Expired events cannot be reopened or modified.');
+      return;
+    }
     const isCurrentlyClosed = (ev.status || '').toUpperCase() === 'CLOSED';
     const actionLabel = isCurrentlyClosed ? 'reopen' : 'close';
     const confirmed = await confirm({
@@ -780,6 +792,30 @@ export default function AdminDashboard({ onSelectEvent, currentUser = null, onUp
       fetchBackendData();
     } catch (err) {
       showError('Action Failed', err.message || `Failed to ${actionLabel} event.`);
+    }
+  };
+
+  const handleExpireEvent = async (ev) => {
+    if (String(ev.status || '').toUpperCase() === 'EXPIRED') return;
+    if (!canExpireAt(ev.endDateUtc, ev.startDateUtc)) {
+      showError('Cannot Expire Yet', 'An event can only be marked expired on or after its scheduled date/time.');
+      return;
+    }
+    const confirmed = await confirm({
+      title: 'Mark Event as Expired',
+      message: `Mark "${ev.title}" and all of its shows and ticket tiers as Expired?`,
+      description: 'Expired events, shows, and ticket tiers cannot be reopened or modified again.',
+      confirmText: 'Mark Expired',
+      cancelText: 'Cancel',
+      variant: 'danger',
+    });
+    if (!confirmed) return;
+    try {
+      await adminApi.events.expire(ev.id);
+      showSuccess('Event Expired', `Event "${ev.title}" and its shows/tiers are now permanently expired.`);
+      fetchBackendData();
+    } catch (err) {
+      showError('Expire Failed', err.message || 'Failed to mark event as expired.');
     }
   };
 
@@ -1086,6 +1122,10 @@ export default function AdminDashboard({ onSelectEvent, currentUser = null, onUp
   };
 
   const handleToggleCloseShow = async (show) => {
+    if (isShowExpired(show)) {
+      showError('Show Expired', 'Expired shows cannot be reopened or modified.');
+      return;
+    }
     const isCurrentlyClosed = !!show.isClosed;
     const actionLabel = isCurrentlyClosed ? 'reopen' : 'close';
     const confirmed = await confirm({
@@ -1105,6 +1145,30 @@ export default function AdminDashboard({ onSelectEvent, currentUser = null, onUp
       fetchBackendData();
     } catch (err) {
       showError('Action Failed', err.message || `Failed to ${actionLabel} show slot.`);
+    }
+  };
+
+  const handleExpireShow = async (show) => {
+    if (show.isExpired) return;
+    if (!canExpireAt(show.endTimeUtc, show.startTimeUtc)) {
+      showError('Cannot Expire Yet', 'A show and its ticket tiers can only be marked expired on or after the show date/time.');
+      return;
+    }
+    const confirmed = await confirm({
+      title: 'Mark Show as Expired',
+      message: `Mark show "${show.showTitle || 'Show'}" and its ticket tiers as Expired?`,
+      description: 'Expired shows and ticket tiers cannot be reopened or modified again.',
+      confirmText: 'Mark Expired',
+      cancelText: 'Cancel',
+      variant: 'danger',
+    });
+    if (!confirmed) return;
+    try {
+      await adminApi.eventShows.expire(show.id);
+      showSuccess('Show Expired', `Show "${show.showTitle || 'Show'}" and its ticket tiers are now expired.`);
+      fetchBackendData();
+    } catch (err) {
+      showError('Expire Failed', err.message || 'Failed to mark show as expired.');
     }
   };
 
@@ -1227,6 +1291,12 @@ export default function AdminDashboard({ onSelectEvent, currentUser = null, onUp
   };
 
     const handleEditTicketTier = (tier) => {
+      const matchedShow = showsList.find(s => String(s.id) === String(tier.eventShowId));
+      const matchedEvent = eventsList.find(e => String(e.id) === String(tier.eventId));
+      if (isTierExpired(tier, matchedShow, matchedEvent)) {
+        showError('Tier Expired', 'Expired ticket tiers cannot be reopened or modified.');
+        return;
+      }
       const rawStatus = (tier.status || 'Available').replace(/\s+/g, '');
       const normalizedStatus = (rawStatus.toLowerCase() === 'soldout') ? 'SoldOut' : (rawStatus.toLowerCase() === 'closed') ? 'Closed' : 'Available';
       setTierForm({
@@ -1247,6 +1317,25 @@ export default function AdminDashboard({ onSelectEvent, currentUser = null, onUp
     };
 
     const handleUpdateTierStatus = async (tierId, newStatus) => {
+      const currentTier = ticketTiersList.find(t => t.id === tierId);
+      const matchedShow = currentTier ? showsList.find(s => String(s.id) === String(currentTier.eventShowId)) : null;
+      const matchedEvent = currentTier ? eventsList.find(e => String(e.id) === String(currentTier.eventId)) : null;
+
+      if (currentTier && String(currentTier.status || '').replace(/\s+/g, '').toLowerCase() === 'expired') {
+        showError('Tier Expired', 'Expired ticket tiers cannot be reopened or modified.');
+        return;
+      }
+
+      if (newStatus === 'Expired') {
+        const eligible = matchedShow
+          ? canExpireAt(matchedShow.endTimeUtc, matchedShow.startTimeUtc)
+          : (matchedEvent ? canExpireAt(matchedEvent.endDateUtc, matchedEvent.startDateUtc) : false);
+        if (!eligible) {
+          showError('Cannot Expire Yet', 'Ticket tier cannot be marked expired before or on its show date/time.');
+          return;
+        }
+      }
+
       // Optimistic UI update
       setTicketTiersList(prev => prev.map(t => t.id === tierId ? { ...t, status: newStatus } : t));
       try {
@@ -3023,89 +3112,122 @@ export default function AdminDashboard({ onSelectEvent, currentUser = null, onUp
                       <td style={{ padding: '1rem', color: '#94a3b8' }}>{ev.organizerName || ev.organizer}</td>
                       <td style={{ padding: '1rem', color: '#94a3b8' }}>{ev.city}</td>
                       <td style={{ padding: '1rem' }}>
-                        <span style={{
-                          padding: '0.25rem 0.6rem',
-                          borderRadius: '6px',
-                          fontSize: '0.75rem',
-                          fontWeight: 700,
-                          letterSpacing: '0.02em',
-                          display: 'inline-block',
-                          background: (ev.status || '').toUpperCase() === 'CLOSED'
-                            ? 'rgba(239, 68, 68, 0.15)'
-                            : (ev.status || '').toUpperCase() === 'SOLD OUT' || (ev.status || '').toUpperCase() === 'SOLDOUT'
-                              ? 'rgba(234, 179, 8, 0.15)'
-                              : 'rgba(34, 197, 94, 0.15)',
-                          color: (ev.status || '').toUpperCase() === 'CLOSED'
-                            ? '#f87171'
-                            : (ev.status || '').toUpperCase() === 'SOLD OUT' || (ev.status || '').toUpperCase() === 'SOLDOUT'
-                              ? '#facc15'
-                              : '#4ade80',
-                          border: (ev.status || '').toUpperCase() === 'CLOSED'
-                            ? '1px solid rgba(239, 68, 68, 0.3)'
-                            : (ev.status || '').toUpperCase() === 'SOLD OUT' || (ev.status || '').toUpperCase() === 'SOLDOUT'
-                              ? '1px solid rgba(234, 179, 8, 0.3)'
-                              : '1px solid rgba(34, 197, 94, 0.3)'
-                        }}>
-                          {(ev.status || 'Live').toUpperCase()}
-                        </span>
+                        {(() => {
+                          const expired = isEventExpired(ev);
+                          const upperStatus = (ev.status || 'Live').toUpperCase();
+                          const badgeStyle = expired
+                            ? EXPIRED_BADGE_STYLE
+                            : upperStatus === 'CLOSED'
+                              ? { background: 'rgba(239, 68, 68, 0.15)', color: '#f87171', border: '1px solid rgba(239, 68, 68, 0.3)' }
+                              : upperStatus === 'SOLD OUT' || upperStatus === 'SOLDOUT'
+                                ? { background: 'rgba(234, 179, 8, 0.15)', color: '#facc15', border: '1px solid rgba(234, 179, 8, 0.3)' }
+                                : { background: 'rgba(34, 197, 94, 0.15)', color: '#4ade80', border: '1px solid rgba(34, 197, 94, 0.3)' };
+                          return (
+                            <span style={{
+                              padding: '0.25rem 0.6rem',
+                              borderRadius: '6px',
+                              fontSize: '0.75rem',
+                              fontWeight: 700,
+                              letterSpacing: '0.02em',
+                              display: 'inline-block',
+                              ...badgeStyle
+                            }}>
+                              {expired ? 'EXPIRED' : upperStatus}
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td style={{ padding: '1rem', color: '#4ade80', fontWeight: 600, whiteSpace: 'nowrap' }}>PKR {ev.startingPrice}</td>
                       <td style={{ padding: '1rem', whiteSpace: 'nowrap', width: '1%', textAlign: 'right' }}>
-                        <div className="table-actions-container" style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.45rem', flexWrap: 'nowrap' }}>
-                          <button
-                            onClick={() => {
-                              setShowEventFilter(String(ev.id));
-                              setActiveAdminTab('shows');
-                            }}
-                            style={{ padding: '0.4rem 0.75rem', background: 'rgba(13, 148, 136, 0.2)', border: '1px solid rgba(13, 148, 136, 0.4)', borderRadius: '6px', color: '#2dd4bf', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}
-                            title="Manage show slots for this event"
-                          >
-                            <Calendar size={14} /> Shows
-                          </button>
-                          <button
-                            onClick={() => {
-                              setTierEventFilter(String(ev.id));
-                              setActiveAdminTab('ticket-tiers');
-                            }}
-                            style={{ padding: '0.4rem 0.75rem', background: 'rgba(99, 102, 241, 0.2)', border: '1px solid rgba(99, 102, 241, 0.4)', borderRadius: '6px', color: '#c7d2fe', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}
-                            title="View and update ticket tiers for this event"
-                          >
-                            <Layers size={14} /> Tiers
-                          </button>
-                          <button
-                            onClick={() => handleToggleCloseEvent(ev)}
-                            style={{
-                              padding: '0.4rem 0.75rem',
-                              background: (ev.status || '').toUpperCase() === 'CLOSED' ? 'rgba(34, 197, 94, 0.2)' : 'rgba(239, 68, 68, 0.2)',
-                              border: (ev.status || '').toUpperCase() === 'CLOSED' ? '1px solid rgba(34, 197, 94, 0.4)' : '1px solid rgba(239, 68, 68, 0.4)',
-                              borderRadius: '6px',
-                              color: (ev.status || '').toUpperCase() === 'CLOSED' ? '#4ade80' : '#f87171',
-                              cursor: 'pointer',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '0.35rem',
-                              fontWeight: 600,
-                              whiteSpace: 'nowrap',
-                              flexShrink: 0
-                            }}
-                            title={(ev.status || '').toUpperCase() === 'CLOSED' ? 'Reopen event for bookings' : 'Close event to stop bookings'}
-                          >
-                            {(ev.status || '').toUpperCase() === 'CLOSED' ? <CheckCircle size={14} /> : <XCircle size={14} />}
-                            {(ev.status || '').toUpperCase() === 'CLOSED' ? 'Reopen' : 'Close'}
-                          </button>
-                          <button
-                            onClick={() => handleEditEvent(ev)}
-                            style={{ padding: '0.4rem 0.75rem', background: 'rgba(13, 148, 136, 0.2)', border: '1px solid rgba(13, 148, 136, 0.4)', borderRadius: '6px', color: '#2dd4bf', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}
-                          >
-                            <Edit3 size={14} /> Edit
-                          </button>
-                          <button
-                            onClick={() => handleDeleteEvent(ev.id)}
-                            style={{ padding: '0.4rem 0.75rem', background: 'rgba(239, 68, 68, 0.2)', border: '1px solid rgba(239, 68, 68, 0.4)', borderRadius: '6px', color: '#f87171', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}
-                          >
-                            <Trash2 size={14} /> Delete
-                          </button>
-                        </div>
+                        {(() => {
+                          const expired = isEventExpired(ev);
+                          const persistedExpired = String(ev.status || '').toUpperCase() === 'EXPIRED';
+                          const canPersistExpire = !persistedExpired && canExpireAt(ev.endDateUtc, ev.startDateUtc);
+                          return (
+                            <div className="table-actions-container" style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.45rem', flexWrap: 'nowrap' }}>
+                              <button
+                                onClick={() => {
+                                  setShowEventFilter(String(ev.id));
+                                  setActiveAdminTab('shows');
+                                }}
+                                style={{ padding: '0.4rem 0.75rem', background: 'rgba(13, 148, 136, 0.2)', border: '1px solid rgba(13, 148, 136, 0.4)', borderRadius: '6px', color: '#2dd4bf', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}
+                                title="Manage show slots for this event"
+                              >
+                                <Calendar size={14} /> Shows
+                              </button>
+                              <button
+                                onClick={() => {
+                                  setTierEventFilter(String(ev.id));
+                                  setActiveAdminTab('ticket-tiers');
+                                }}
+                                style={{ padding: '0.4rem 0.75rem', background: 'rgba(99, 102, 241, 0.2)', border: '1px solid rgba(99, 102, 241, 0.4)', borderRadius: '6px', color: '#c7d2fe', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}
+                                title="View and update ticket tiers for this event"
+                              >
+                                <Layers size={14} /> Tiers
+                              </button>
+                              {canPersistExpire && (
+                                <button
+                                  onClick={() => handleExpireEvent(ev)}
+                                  style={{ padding: '0.4rem 0.75rem', background: 'rgba(148, 163, 184, 0.2)', border: '1px solid rgba(148, 163, 184, 0.45)', borderRadius: '6px', color: '#e2e8f0', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}
+                                  title="Permanently mark this event, its shows, and ticket tiers as Expired"
+                                >
+                                  <Clock size={14} /> Expire
+                                </button>
+                              )}
+                              <button
+                                onClick={() => handleToggleCloseEvent(ev)}
+                                disabled={expired}
+                                style={{
+                                  padding: '0.4rem 0.75rem',
+                                  background: (ev.status || '').toUpperCase() === 'CLOSED' ? 'rgba(34, 197, 94, 0.2)' : 'rgba(239, 68, 68, 0.2)',
+                                  border: (ev.status || '').toUpperCase() === 'CLOSED' ? '1px solid rgba(34, 197, 94, 0.4)' : '1px solid rgba(239, 68, 68, 0.4)',
+                                  borderRadius: '6px',
+                                  color: (ev.status || '').toUpperCase() === 'CLOSED' ? '#4ade80' : '#f87171',
+                                  cursor: 'pointer',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '0.35rem',
+                                  fontWeight: 600,
+                                  whiteSpace: 'nowrap',
+                                  flexShrink: 0,
+                                  ...(expired ? LOCKED_BUTTON_STYLE : {})
+                                }}
+                                title={expired ? 'Expired events cannot be reopened or modified' : ((ev.status || '').toUpperCase() === 'CLOSED' ? 'Reopen event for bookings' : 'Close event to stop bookings')}
+                              >
+                                {(ev.status || '').toUpperCase() === 'CLOSED' ? <CheckCircle size={14} /> : <XCircle size={14} />}
+                                {(ev.status || '').toUpperCase() === 'CLOSED' ? 'Reopen' : 'Close'}
+                              </button>
+                              <button
+                                onClick={() => handleEditEvent(ev)}
+                                disabled={expired}
+                                style={{
+                                  padding: '0.4rem 0.75rem',
+                                  background: 'rgba(13, 148, 136, 0.2)',
+                                  border: '1px solid rgba(13, 148, 136, 0.4)',
+                                  borderRadius: '6px',
+                                  color: '#2dd4bf',
+                                  cursor: 'pointer',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '0.35rem',
+                                  fontWeight: 600,
+                                  whiteSpace: 'nowrap',
+                                  flexShrink: 0,
+                                  ...(expired ? LOCKED_BUTTON_STYLE : {})
+                                }}
+                                title={expired ? 'Expired events cannot be modified' : 'Edit event'}
+                              >
+                                <Edit3 size={14} /> Edit
+                              </button>
+                              <button
+                                onClick={() => handleDeleteEvent(ev.id)}
+                                style={{ padding: '0.4rem 0.75rem', background: 'rgba(239, 68, 68, 0.2)', border: '1px solid rgba(239, 68, 68, 0.4)', borderRadius: '6px', color: '#f87171', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}
+                              >
+                                <Trash2 size={14} /> Delete
+                              </button>
+                            </div>
+                          );
+                        })()}
                       </td>
                     </tr>
                   ))}
@@ -3244,17 +3366,25 @@ export default function AdminDashboard({ onSelectEvent, currentUser = null, onUp
                               </div>
                             </td>
                             <td style={{ padding: '1rem' }}>
-                              <span style={{
-                                padding: '0.25rem 0.55rem',
-                                borderRadius: '6px',
-                                fontSize: '0.725rem',
-                                fontWeight: 700,
-                                background: show.isClosed ? 'rgba(239, 68, 68, 0.15)' : 'rgba(34, 197, 94, 0.15)',
-                                color: show.isClosed ? '#f87171' : '#4ade80',
-                                border: show.isClosed ? '1px solid rgba(239, 68, 68, 0.3)' : '1px solid rgba(34, 197, 94, 0.3)'
-                              }}>
-                                {show.isClosed ? 'CLOSED' : 'OPEN'}
-                              </span>
+                              {(() => {
+                                const expired = isShowExpired(show);
+                                const badgeStyle = expired
+                                  ? EXPIRED_BADGE_STYLE
+                                  : show.isClosed
+                                    ? { background: 'rgba(239, 68, 68, 0.15)', color: '#f87171', border: '1px solid rgba(239, 68, 68, 0.3)' }
+                                    : { background: 'rgba(34, 197, 94, 0.15)', color: '#4ade80', border: '1px solid rgba(34, 197, 94, 0.3)' };
+                                return (
+                                  <span style={{
+                                    padding: '0.25rem 0.55rem',
+                                    borderRadius: '6px',
+                                    fontSize: '0.725rem',
+                                    fontWeight: 700,
+                                    ...badgeStyle
+                                  }}>
+                                    {expired ? 'EXPIRED' : (show.isClosed ? 'CLOSED' : 'OPEN')}
+                                  </span>
+                                );
+                              })()}
                             </td>
                             <td style={{ padding: '1rem' }}>
                               {linkedTiers.length > 0 ? (
@@ -3272,50 +3402,67 @@ export default function AdminDashboard({ onSelectEvent, currentUser = null, onUp
                               )}
                             </td>
                             <td style={{ padding: '1rem', whiteSpace: 'nowrap', width: '1%', textAlign: 'right' }}>
-                              <div className="table-actions-container" style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.45rem', flexWrap: 'nowrap' }}>
-                                <button
-                                  onClick={() => handleToggleCloseShow(show)}
-                                  style={{
-                                    padding: '0.4rem 0.75rem',
-                                    background: show.isClosed ? 'rgba(34, 197, 94, 0.2)' : 'rgba(239, 68, 68, 0.2)',
-                                    border: show.isClosed ? '1px solid rgba(34, 197, 94, 0.4)' : '1px solid rgba(239, 68, 68, 0.4)',
-                                    borderRadius: '6px',
-                                    color: show.isClosed ? '#4ade80' : '#f87171',
-                                    cursor: 'pointer',
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '0.35rem',
-                                    fontSize: '0.8rem',
-                                    fontWeight: 600,
-                                    whiteSpace: 'nowrap',
-                                    flexShrink: 0
-                                  }}
-                                  title={show.isClosed ? 'Reopen show slot' : 'Close show slot'}
-                                >
-                                  {show.isClosed ? <CheckCircle size={14} /> : <XCircle size={14} />}
-                                  {show.isClosed ? 'Reopen' : 'Close'}
-                                </button>
-                                <button
-                                  onClick={() => handleEditShow(show)}
-                                  style={{
-                                    padding: '0.4rem 0.75rem',
-                                    background: 'rgba(13, 148, 136, 0.2)',
-                                    border: '1px solid rgba(13, 148, 136, 0.4)',
-                                    borderRadius: '6px',
-                                    color: '#2dd4bf',
-                                    cursor: 'pointer',
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '0.35rem',
-                                    fontSize: '0.8rem',
-                                    fontWeight: 600,
-                                    whiteSpace: 'nowrap',
-                                    flexShrink: 0
-                                  }}
-                                  title="Edit show timing"
-                                >
-                                  <Edit3 size={14} /> Edit
-                                </button>
+                              {(() => {
+                                const expired = isShowExpired(show);
+                                const canPersistExpire = !show.isExpired && canExpireAt(show.endTimeUtc, show.startTimeUtc);
+                                return (
+                                  <div className="table-actions-container" style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.45rem', flexWrap: 'nowrap' }}>
+                                    {canPersistExpire && (
+                                      <button
+                                        onClick={() => handleExpireShow(show)}
+                                        style={{ padding: '0.4rem 0.75rem', background: 'rgba(148, 163, 184, 0.2)', border: '1px solid rgba(148, 163, 184, 0.45)', borderRadius: '6px', color: '#e2e8f0', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem', fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}
+                                        title="Permanently mark this show and its ticket tiers as Expired"
+                                      >
+                                        <Clock size={14} /> Expire
+                                      </button>
+                                    )}
+                                    <button
+                                      onClick={() => handleToggleCloseShow(show)}
+                                      disabled={expired}
+                                      style={{
+                                        padding: '0.4rem 0.75rem',
+                                        background: show.isClosed ? 'rgba(34, 197, 94, 0.2)' : 'rgba(239, 68, 68, 0.2)',
+                                        border: show.isClosed ? '1px solid rgba(34, 197, 94, 0.4)' : '1px solid rgba(239, 68, 68, 0.4)',
+                                        borderRadius: '6px',
+                                        color: show.isClosed ? '#4ade80' : '#f87171',
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '0.35rem',
+                                        fontSize: '0.8rem',
+                                        fontWeight: 600,
+                                        whiteSpace: 'nowrap',
+                                        flexShrink: 0,
+                                        ...(expired ? LOCKED_BUTTON_STYLE : {})
+                                      }}
+                                      title={expired ? 'Expired shows cannot be reopened or modified' : (show.isClosed ? 'Reopen show slot' : 'Close show slot')}
+                                    >
+                                      {show.isClosed ? <CheckCircle size={14} /> : <XCircle size={14} />}
+                                      {show.isClosed ? 'Reopen' : 'Close'}
+                                    </button>
+                                    <button
+                                      onClick={() => handleEditShow(show)}
+                                      disabled={expired}
+                                      style={{
+                                        padding: '0.4rem 0.75rem',
+                                        background: 'rgba(13, 148, 136, 0.2)',
+                                        border: '1px solid rgba(13, 148, 136, 0.4)',
+                                        borderRadius: '6px',
+                                        color: '#2dd4bf',
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '0.35rem',
+                                        fontSize: '0.8rem',
+                                        fontWeight: 600,
+                                        whiteSpace: 'nowrap',
+                                        flexShrink: 0,
+                                        ...(expired ? LOCKED_BUTTON_STYLE : {})
+                                      }}
+                                      title={expired ? 'Expired shows cannot be modified' : 'Edit show timing'}
+                                    >
+                                      <Edit3 size={14} /> Edit
+                                    </button>
                                 <button
                                   onClick={() => handleDeleteShow(show)}
                                   style={{
@@ -3338,6 +3485,8 @@ export default function AdminDashboard({ onSelectEvent, currentUser = null, onUp
                                   <Trash2 size={14} /> Delete
                                 </button>
                               </div>
+                                );
+                              })()}
                             </td>
                           </tr>
                         );
@@ -3490,8 +3639,27 @@ export default function AdminDashboard({ onSelectEvent, currentUser = null, onUp
                             </td>
                             <td style={{ padding: '1rem' }}>
                               {(() => {
+                                const matchedShow = showsList.find(s => String(s.id) === String(tier.eventShowId));
+                                const matchedEvent = eventsList.find(e => String(e.id) === String(tier.eventId));
+                                const expired = isTierExpired(tier, matchedShow, matchedEvent);
+                                const canExpireTier = matchedShow
+                                  ? canExpireAt(matchedShow.endTimeUtc, matchedShow.startTimeUtc)
+                                  : (matchedEvent ? canExpireAt(matchedEvent.endDateUtc, matchedEvent.startDateUtc) : false);
                                 const rawStatus = (tier.status || 'Available').replace(/\s+/g, '');
-                                const normalizedStatus = (rawStatus.toLowerCase() === 'soldout') ? 'SoldOut' : (rawStatus.toLowerCase() === 'closed') ? 'Closed' : 'Available';
+                                const normalizedStatus = expired
+                                  ? 'Expired'
+                                  : (rawStatus.toLowerCase() === 'soldout')
+                                    ? 'SoldOut'
+                                    : (rawStatus.toLowerCase() === 'closed')
+                                      ? 'Closed'
+                                      : 'Available';
+                                if (expired) {
+                                  return (
+                                    <span style={{ padding: '0.3rem 0.6rem', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700, display: 'inline-block', ...EXPIRED_BADGE_STYLE }} title="Expired ticket tiers cannot be reopened or modified">
+                                      EXPIRED
+                                    </span>
+                                  );
+                                }
                                 return (
                                   <select
                                     value={normalizedStatus}
@@ -3522,27 +3690,38 @@ export default function AdminDashboard({ onSelectEvent, currentUser = null, onUp
                                     <option value="Available" style={{ background: '#0f172a', color: '#4ade80' }}>Available</option>
                                     <option value="SoldOut" style={{ background: '#0f172a', color: '#facc15' }}>Sold Out</option>
                                     <option value="Closed" style={{ background: '#0f172a', color: '#f87171' }}>Closed</option>
+                                    {canExpireTier && (
+                                      <option value="Expired" style={{ background: '#0f172a', color: '#cbd5e1' }}>Expired</option>
+                                    )}
                                   </select>
                                 );
                               })()}
                             </td>
                             <td style={{ padding: '1rem', whiteSpace: 'nowrap', width: '1%', textAlign: 'right' }}>
-                              <div className="table-actions-container" style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.45rem', flexWrap: 'nowrap' }}>
-                                <button
-                                  onClick={() => handleEditTicketTier(tier)}
-                                  style={{ padding: '0.4rem 0.75rem', background: 'rgba(13, 148, 136, 0.2)', border: '1px solid rgba(13, 148, 136, 0.4)', borderRadius: '6px', color: '#2dd4bf', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}
-                                  title="Update this ticket tier"
-                                >
-                                  <Edit3 size={14} /> Edit
-                                </button>
-                                <button
-                                  onClick={() => handleDeleteTicketTier(tier.id)}
-                                  style={{ padding: '0.4rem 0.75rem', background: 'rgba(239, 68, 68, 0.2)', border: '1px solid rgba(239, 68, 68, 0.4)', borderRadius: '6px', color: '#f87171', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}
-                                  title="Delete this ticket tier"
-                                >
-                                  <Trash2 size={14} /> Delete
-                                </button>
-                              </div>
+                              {(() => {
+                                const matchedShow = showsList.find(s => String(s.id) === String(tier.eventShowId));
+                                const matchedEvent = eventsList.find(e => String(e.id) === String(tier.eventId));
+                                const expired = isTierExpired(tier, matchedShow, matchedEvent);
+                                return (
+                                  <div className="table-actions-container" style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.45rem', flexWrap: 'nowrap' }}>
+                                    <button
+                                      onClick={() => handleEditTicketTier(tier)}
+                                      disabled={expired}
+                                      style={{ padding: '0.4rem 0.75rem', background: 'rgba(13, 148, 136, 0.2)', border: '1px solid rgba(13, 148, 136, 0.4)', borderRadius: '6px', color: '#2dd4bf', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0, ...(expired ? LOCKED_BUTTON_STYLE : {}) }}
+                                      title={expired ? 'Expired ticket tiers cannot be modified' : 'Update this ticket tier'}
+                                    >
+                                      <Edit3 size={14} /> Edit
+                                    </button>
+                                    <button
+                                      onClick={() => handleDeleteTicketTier(tier.id)}
+                                      style={{ padding: '0.4rem 0.75rem', background: 'rgba(239, 68, 68, 0.2)', border: '1px solid rgba(239, 68, 68, 0.4)', borderRadius: '6px', color: '#f87171', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}
+                                      title="Delete this ticket tier"
+                                    >
+                                      <Trash2 size={14} /> Delete
+                                    </button>
+                                  </div>
+                                );
+                              })()}
                             </td>
                           </tr>
                         );

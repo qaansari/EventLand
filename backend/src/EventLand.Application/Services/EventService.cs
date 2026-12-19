@@ -37,9 +37,14 @@ public class EventService : IEventService
         if (cachedResult is not null)
             return cachedResult;
 
+        var now = DateTimeOffset.UtcNow;
         var query = _context.Events
             .AsNoTracking()
-            .Where(e => !e.IsDeleted && e.IsPublished);
+            .Where(e => !e.IsDeleted &&
+                        e.IsPublished &&
+                        e.Status != EventStatus.Expired &&
+                        ((e.EndDateUtc != default ? e.EndDateUtc : e.StartDateUtc) == default ||
+                         (e.EndDateUtc != default ? e.EndDateUtc : e.StartDateUtc) > now));
 
         if (!string.IsNullOrWhiteSpace(city))
         {
@@ -116,8 +121,9 @@ public class EventService : IEventService
                     s.ShowTitle,
                     s.StartTimeUtc,
                     s.EndTimeUtc,
-                    s.TicketTiers.Where(t => !t.IsDeleted).Select(t => new TicketTierDto(t.Id, t.EventId, t.EventShowId, t.Name, t.Description, t.Price, t.AvailableQuantity, t.SoldCount, t.MaxPerOrder, t.SortOrder, t.RowRange, t.Status == TicketTierStatus.Closed ? "Closed" : (t.Status == TicketTierStatus.SoldOut || t.AvailableQuantity <= t.SoldCount || t.AvailableQuantity <= 0 ? "SoldOut" : "Available"))).ToList(),
-                    s.IsClosed
+                    s.TicketTiers.Where(t => !t.IsDeleted).Select(t => new TicketTierDto(t.Id, t.EventId, t.EventShowId, t.Name, t.Description, t.Price, t.AvailableQuantity, t.SoldCount, t.MaxPerOrder, t.SortOrder, t.RowRange, t.EffectiveStatus.ToString())).ToList(),
+                    s.IsClosed,
+                    s.IsExpired
                 )).ToList(),
                 e.EventType,
                 e.VenueEnvironment,
@@ -296,7 +302,8 @@ public class EventService : IEventService
             s.StartTimeUtc,
             s.EndTimeUtc,
             s.TicketTiers.Where(t => !t.IsDeleted).OrderBy(t => t.SortOrder).ThenBy(t => t.Price).Select(t => new TicketTierDto(t.Id, t.EventId, t.EventShowId, t.Name, t.Description, t.Price, t.AvailableQuantity, t.SoldCount, t.MaxPerOrder, t.SortOrder, t.RowRange, t.EffectiveStatus.ToString())).ToList(),
-            s.IsClosed
+            s.IsClosed,
+            s.IsExpired
         )).ToList(),
         e.TicketTiers.Where(t => !t.IsDeleted).OrderBy(t => t.SortOrder).ThenBy(t => t.Price).Select(t => new TicketTierDto(t.Id, t.EventId, t.EventShowId, t.Name, t.Description, t.Price, t.AvailableQuantity, t.SoldCount, t.MaxPerOrder, t.SortOrder, t.RowRange, t.EffectiveStatus.ToString())).ToList(),
         e.SeatingZones.Select(z => new SeatingZoneDto(z.Id, z.EventId, z.Zone, z.Rows, z.Cols, z.Price, z.TotalCapacity, z.SortOrder, z.LayoutJson, z.Seats.Select(s => new SeatDto(s.Id, s.ZoneId, s.Row, s.Col, s.Label, s.Status.ToString())).ToList())).ToList(),
@@ -330,6 +337,7 @@ public class EventService : IEventService
         EventStatus.SoldOut => "SOLD OUT",
         EventStatus.Upcoming => "UPCOMING",
         EventStatus.Closed => "CLOSED",
+        EventStatus.Expired => "EXPIRED",
         _ => s.ToString().ToUpper()
     };
 }

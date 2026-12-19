@@ -36,6 +36,9 @@ public class TicketTier : BaseEntity
     {
         get
         {
+            if (Status == TicketTierStatus.Expired || ExpirationPolicy.IsTierExpired(this, Event, EventShow, DateTimeOffset.UtcNow))
+                return TicketTierStatus.Expired;
+
             var result = EffectiveAvailability;
             return result.Status switch
             {
@@ -46,27 +49,69 @@ public class TicketTier : BaseEntity
         }
     }
 
+    public void EnsureNotExpired(string trigger = "Modify")
+    {
+        if (Status == TicketTierStatus.Expired)
+        {
+            throw new InvalidStateTransitionException(
+                entityName: nameof(TicketTier),
+                fromState: nameof(TicketTierStatus.Expired),
+                toState: nameof(TicketTierStatus.Expired),
+                trigger: trigger,
+                message: $"Ticket tier '{Name}' is expired and cannot be reopened or modified.");
+        }
+    }
+
     public void CloseTier()
     {
+        EnsureNotExpired(nameof(CloseTier));
         Status = TicketTierStatus.Closed;
     }
 
     public void ReopenTier()
     {
+        EnsureNotExpired(nameof(ReopenTier));
         Status = SoldCount >= AvailableQuantity
             ? TicketTierStatus.SoldOut
             : TicketTierStatus.Available;
     }
 
-    public void SetStatus(TicketTierStatus targetStatus)
+    public void ExpireTier(Event? ev = null, EventShow? show = null, DateTimeOffset? now = null)
     {
+        var currentTime = now ?? DateTimeOffset.UtcNow;
+        if (Status == TicketTierStatus.Expired)
+            return;
+
+        if (!ExpirationPolicy.CanExpireTier(this, ev, show, currentTime))
+        {
+            throw new InvalidStateTransitionException(
+                entityName: nameof(TicketTier),
+                fromState: Status.ToString(),
+                toState: nameof(TicketTierStatus.Expired),
+                trigger: nameof(ExpireTier),
+                message: $"Ticket tier '{Name}' cannot be marked expired before its show or event date/time.");
+        }
+
+        Status = TicketTierStatus.Expired;
+    }
+
+    public void SetStatus(TicketTierStatus targetStatus, Event? ev = null, EventShow? show = null, DateTimeOffset? now = null)
+    {
+        EnsureNotExpired(nameof(SetStatus));
+
+        if (targetStatus == TicketTierStatus.Expired)
+        {
+            ExpireTier(ev, show, now);
+            return;
+        }
+
         if (targetStatus == TicketTierStatus.Available && SoldCount >= AvailableQuantity)
         {
             throw new InvalidStateTransitionException(
-                entityName: "TicketTier",
+                entityName: nameof(TicketTier),
                 fromState: Status.ToString(),
                 toState: targetStatus.ToString(),
-                trigger: "SetStatus");
+                trigger: nameof(SetStatus));
         }
 
         Status = targetStatus;
@@ -74,7 +119,7 @@ public class TicketTier : BaseEntity
 
     public void RecomputeAvailability()
     {
-        if (Status == TicketTierStatus.Closed)
+        if (Status == TicketTierStatus.Closed || Status == TicketTierStatus.Expired)
             return;
 
         Status = SoldCount >= AvailableQuantity

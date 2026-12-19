@@ -22,6 +22,7 @@ const FacebookIcon = () => (
 import { useToast } from '../context/ToastContext';
 import { formatEventDateRange, formatEventStartTime } from '../utils/dateUtils';
 import { getEventImageUrl, getOrganizerImageUrl, eventsApi, toEventSlug } from '../services/api';
+import { isEventExpired, isShowExpired, isTierExpired } from '../utils/statusStyles';
 import InteractiveSeatPicker from './InteractiveSeatPicker';
 import EventLandPreloader from './EventLandPreloader';
 
@@ -254,8 +255,16 @@ export default function EventDetailPage({ event: initialEvent, eventId, onBack, 
   }, 0) || 0;
 
   const handleCategorizedBookNow = () => {
+    if (isEventExpired(event)) {
+      showError('Event Expired', 'This event has expired and is no longer accepting bookings.');
+      return;
+    }
     if ((event.status || '').toUpperCase() === 'CLOSED') {
       showError('Event Closed', 'This event is closed and no longer accepting bookings.');
+      return;
+    }
+    if (isShowExpired(activeShow)) {
+      showError('Show Expired', `The show "${activeShow?.showTitle || 'This show'}" has expired.`);
       return;
     }
     if (activeShow?.isClosed) {
@@ -272,8 +281,16 @@ export default function EventDetailPage({ event: initialEvent, eventId, onBack, 
   };
 
   const handleMappedBookNow = () => {
+    if (isEventExpired(event)) {
+      showError('Event Expired', 'This event has expired and is no longer accepting bookings.');
+      return;
+    }
     if ((event.status || '').toUpperCase() === 'CLOSED') {
       showError('Event Closed', 'This event is closed and no longer accepting bookings.');
+      return;
+    }
+    if (isShowExpired(activeShow)) {
+      showError('Show Expired', `The show "${activeShow?.showTitle || 'This show'}" has expired.`);
       return;
     }
     if (activeShow?.isClosed) {
@@ -619,13 +636,14 @@ export default function EventDetailPage({ event: initialEvent, eventId, onBack, 
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '0.85rem' }}>
                     {effectiveShows.map((show) => {
                       const isSelected = (selectedShowId === show.id || (!selectedShowId && show.id === effectiveShows[0]?.id));
-                      const isShowClosed = !!show.isClosed;
+                      const isShowExp = isShowExpired(show);
+                      const isShowClosed = !!show.isClosed || isShowExp;
                       return (
                         <div
                           key={show.id}
                           onClick={() => {
                             if (isShowClosed) {
-                              showWarning('Show Slot Closed', `"${show.showTitle || 'This show'}" is closed and not accepting bookings.`);
+                              showWarning(isShowExp ? 'Show Expired' : 'Show Slot Closed', `"${show.showTitle || 'This show'}" is ${isShowExp ? 'expired' : 'closed'} and not accepting bookings.`);
                               return;
                             }
                             setSelectedShowId(show.id);
@@ -651,8 +669,8 @@ export default function EventDetailPage({ event: initialEvent, eventId, onBack, 
                               {show.showTitle || `Performance Slot #${show.id}`}
                             </strong>
                             {isShowClosed ? (
-                              <span style={{ fontSize: '0.7rem', fontWeight: 800, background: 'rgba(239, 68, 68, 0.2)', color: '#f87171', border: '1px solid rgba(239, 68, 68, 0.4)', padding: '0.15rem 0.4rem', borderRadius: '4px' }}>
-                                CLOSED
+                              <span style={{ fontSize: '0.7rem', fontWeight: 800, background: isShowExp ? 'rgba(148, 163, 184, 0.2)' : 'rgba(239, 68, 68, 0.2)', color: isShowExp ? '#cbd5e1' : '#f87171', border: isShowExp ? '1px solid rgba(148, 163, 184, 0.4)' : '1px solid rgba(239, 68, 68, 0.4)', padding: '0.15rem 0.4rem', borderRadius: '4px' }}>
+                                {isShowExp ? 'EXPIRED' : 'CLOSED'}
                               </span>
                             ) : isSelected ? (
                               <CheckCircle2 size={16} color="#2dd4bf" />
@@ -692,7 +710,7 @@ export default function EventDetailPage({ event: initialEvent, eventId, onBack, 
                       displayTiers.map((tier) => {
                         const qty = selectedTiers[tier.id] || 0;
                         const tierStatus = (tier.status || 'Available').toUpperCase();
-                        const isTierClosed = tierStatus === 'CLOSED' || !!activeShow?.isClosed || (event.status || '').toUpperCase() === 'CLOSED';
+                        const isTierClosed = tierStatus === 'CLOSED' || isTierExpired(tier, activeShow, event) || !!activeShow?.isClosed || (event.status || '').toUpperCase() === 'CLOSED';
                         const isSoldOut = !isTierClosed && (tierStatus === 'SOLDOUT' || tierStatus === 'SOLD OUT' || (tier.availableQuantity !== null && tier.availableQuantity !== undefined && tier.availableQuantity <= 0));
 
                         return (

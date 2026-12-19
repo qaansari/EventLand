@@ -36,7 +36,8 @@ public record EventShowDto(
     DateTimeOffset StartTimeUtc,
     DateTimeOffset EndTimeUtc,
     List<TicketTierDto> TicketTiers,
-    bool IsClosed = false
+    bool IsClosed = false,
+    bool IsExpired = false
 );
 
 public record EventDetailDto(

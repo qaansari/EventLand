@@ -299,7 +299,8 @@ export const adminApi = {
     create: async (dto) => request('/admin/events', { method: 'POST', body: JSON.stringify(dto) }),
     update: async (id, dto) => request(`/admin/events/${id}`, { method: 'PUT', body: JSON.stringify(dto) }),
     delete: async (id) => request(`/admin/events/${id}`, { method: 'DELETE' }),
-    toggleClose: async (id, isClosed = true) => request(`/admin/events/${id}/close?isClosed=${isClosed}`, { method: 'PATCH' })
+    toggleClose: async (id, isClosed = true) => request(`/admin/events/${id}/close?isClosed=${isClosed}`, { method: 'PATCH' }),
+    expire: async (id) => request(`/admin/events/${id}/expire`, { method: 'POST' })
   },
   eventShows: {
     getAll: async (eventId = null) => {
@@ -312,7 +313,8 @@ export const adminApi = {
     create: async (dto) => request('/admin/event-shows', { method: 'POST', body: JSON.stringify(dto) }),
     update: async (id, dto) => request(`/admin/event-shows/${id}`, { method: 'PUT', body: JSON.stringify(dto) }),
     delete: async (id) => request(`/admin/event-shows/${id}`, { method: 'DELETE' }),
-    toggleClose: async (id, isClosed = true) => request(`/admin/event-shows/${id}/close?isClosed=${isClosed}`, { method: 'PATCH' })
+    toggleClose: async (id, isClosed = true) => request(`/admin/event-shows/${id}/close?isClosed=${isClosed}`, { method: 'PATCH' }),
+    expire: async (id) => request(`/admin/event-shows/${id}/expire`, { method: 'POST' })
   },
   organizers: {
     getAll: async () => request('/admin/organizers'),
@@ -333,7 +335,8 @@ export const adminApi = {
     update: async (id, dto) => request(`/admin/ticket-tiers/${id}`, { method: 'PUT', body: JSON.stringify(dto) }),
     batchSave: async (dto) => request('/admin/ticket-tiers/batch', { method: 'POST', body: JSON.stringify(dto) }),
     delete: async (id) => request(`/admin/ticket-tiers/${id}`, { method: 'DELETE' }),
-    updateStatus: async (id, status) => request(`/admin/ticket-tiers/${id}/status?status=${encodeURIComponent(status)}`, { method: 'PATCH' })
+    updateStatus: async (id, status) => request(`/admin/ticket-tiers/${id}/status?status=${encodeURIComponent(status)}`, { method: 'PATCH' }),
+    expire: async (id) => request(`/admin/ticket-tiers/${id}/expire`, { method: 'POST' })
   },
   seatingZones: {
     create: async (dto) => request('/admin/seating-zones', { method: 'POST', body: JSON.stringify(dto) }),
