@@ -37,6 +37,7 @@ public class PayProService : IPayProService
     private readonly INotificationService _notificationService;
     private readonly ILogger<PayProService> _logger;
     private readonly IHostEnvironment? _hostEnvironment;
+    private readonly IServiceScopeFactory? _scopeFactory;
 
     public PayProService(
         IPayProClient payProClient,
@@ -46,7 +47,8 @@ public class PayProService : IPayProService
         INotificationService notificationService,
         ILogger<PayProService> logger,
         ICacheService? cacheService = null,
-        IHostEnvironment? hostEnvironment = null)
+        IHostEnvironment? hostEnvironment = null,
+        IServiceScopeFactory? scopeFactory = null)
     {
         _payProClient = payProClient;
         _optionsMonitor = optionsMonitor;
@@ -56,6 +58,7 @@ public class PayProService : IPayProService
         _logger = logger;
         _cacheService = cacheService;
         _hostEnvironment = hostEnvironment;
+        _scopeFactory = scopeFactory;
     }
 
     private PayProOptions CurrentOptions => _optionsMonitor.CurrentValue;
@@ -135,21 +138,24 @@ public class PayProService : IPayProService
                 catch { /* ignore json parse failure */ }
             }
 
-            _logger.LogInformation("Reusing active PayPro session for Booking {BookingRef} (Payment ID {PaymentId}).",
-                booking.BookingRef, existingActiveTx.Id);
+            if (!string.IsNullOrWhiteSpace(cachedUrl))
+            {
+                _logger.LogInformation("Reusing active PayPro session for Booking {BookingRef} (Payment ID {PaymentId}).",
+                    booking.BookingRef, existingActiveTx.Id);
 
-            return new CreatePaymentResponseDto(
-                Success: true,
-                BookingRef: booking.BookingRef,
-                PaymentId: existingActiveTx.Id,
-                Status: "Pending",
-                Amount: existingActiveTx.Amount,
-                Currency: existingActiveTx.Currency,
-                PaymentUrl: cachedUrl,
-                VoucherCode: cachedVoucher,
-                ExpiresAt: existingActiveTx.ExpiresAt ?? booking.PaymentExpiresAt,
-                Message: "Active PayPro checkout session retrieved."
-            );
+                return new CreatePaymentResponseDto(
+                    Success: true,
+                    BookingRef: booking.BookingRef,
+                    PaymentId: existingActiveTx.Id,
+                    Status: "Pending",
+                    Amount: existingActiveTx.Amount,
+                    Currency: existingActiveTx.Currency,
+                    PaymentUrl: cachedUrl,
+                    VoucherCode: cachedVoucher,
+                    ExpiresAt: existingActiveTx.ExpiresAt ?? booking.PaymentExpiresAt,
+                    Message: "Active PayPro checkout session retrieved."
+                );
+            }
         }
 
         // Call PayPro V2 Create Order
@@ -438,7 +444,7 @@ public class PayProService : IPayProService
         }
 
         var tx = booking.PaymentTransactions.FirstOrDefault(pt => pt.ProviderTransactionId == ipnDto.InvoiceId || pt.ProviderOrderId == booking.BookingRef);
-        await ApplySuccessfulPaymentAsync(booking, tx, statusResult.DatePaid ?? ipnDto.PaymentDate ?? DateTimeOffset.UtcNow, cancellationToken);
+        await ApplySuccessfulPaymentAsync(booking, tx, statusResult.DatePaid ?? ipnDto.PaymentDate ?? DateTimeOffset.UtcNow, cancellationToken, ipnDto.InvoiceId);
 
         return new PayProIpnResponseDto(true, "PAID", "Payment confirmed and tickets issued successfully.");
     }
@@ -479,7 +485,8 @@ public class PayProService : IPayProService
         Booking booking,
         PaymentTransaction? tx,
         DateTimeOffset paidAt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? fallbackProviderTxId = null)
     {
         if (booking.PaymentStatus == PaymentStatus.Paid)
         {
@@ -537,7 +544,7 @@ public class PayProService : IPayProService
             {
                 BookingId = booking.Id,
                 Provider = "PayPro",
-                ProviderTransactionId = $"PP-{booking.BookingRef}",
+                ProviderTransactionId = !string.IsNullOrWhiteSpace(fallbackProviderTxId) ? fallbackProviderTxId : $"PP-{booking.BookingRef}",
                 ProviderOrderId = booking.BookingRef,
                 PaymentMethod = booking.PaymentMethod.ToString().ToLowerInvariant(),
                 Amount = booking.TotalAmount,
@@ -572,38 +579,56 @@ public class PayProService : IPayProService
 
         _logger.LogInformation("Payment confirmed and applied for Booking {BookingRef}. PaymentStatus=Paid, BookingStatus=Confirmed.", booking.BookingRef);
 
-        // Idempotent ticket notification dispatch
+        var seatDtos = booking.BookingSeats
+            .Select(bs => new BookingSeatDto(
+                bs.SeatId,
+                bs.Seat?.Label ?? string.Empty,
+                bs.Seat?.Row ?? 0,
+                bs.Seat?.Col ?? 0,
+                bs.Seat?.Price))
+            .ToList();
+
+        var dto = new BookingDto(
+            booking.Id,
+            booking.EventId,
+            booking.Event?.Title ?? "Event",
+            booking.TicketTierId,
+            booking.TicketTier?.Name ?? "Ticket Tier",
+            booking.BookingRef,
+            booking.CustomerName,
+            booking.CustomerEmail,
+            booking.CustomerPhone,
+            booking.Quantity,
+            booking.UnitPrice,
+            booking.TotalAmount,
+            booking.Status.ToString(),
+            booking.PaymentStatus.ToString(),
+            booking.PaymentMethod.ToString(),
+            booking.PaidAt,
+            booking.CreatedAt,
+            seatDtos,
+            booking.BankTransactionRef,
+            null, null, null, null,
+            booking.VerifiedAt,
+            booking.PaymentExpiresAt,
+            null, null
+        );
+
+        // Idempotent ticket notification dispatch using a fresh DI scope so scoped services are not disposed
         _ = Task.Run(async () =>
         {
             try
             {
-                var dto = new BookingDto(
-                    booking.Id,
-                    booking.EventId,
-                    booking.Event?.Title ?? "Event",
-                    booking.TicketTierId,
-                    booking.TicketTier?.Name ?? "Ticket Tier",
-                    booking.BookingRef,
-                    booking.CustomerName,
-                    booking.CustomerEmail,
-                    booking.CustomerPhone,
-                    booking.Quantity,
-                    booking.UnitPrice,
-                    booking.TotalAmount,
-                    booking.Status.ToString(),
-                    booking.PaymentStatus.ToString(),
-                    booking.PaymentMethod.ToString(),
-                    booking.PaidAt,
-                    booking.CreatedAt,
-                    new List<BookingSeatDto>(),
-                    booking.BankTransactionRef,
-                    null, null, null, null,
-                    booking.VerifiedAt,
-                    booking.PaymentExpiresAt,
-                    null, null
-                );
-
-                await _notificationService.SendTicketConfirmationEmailAsync(dto);
+                if (_scopeFactory != null)
+                {
+                    using var scope = _scopeFactory.CreateScope();
+                    var notificationService = scope.ServiceProvider.GetRequiredService<INotificationService>();
+                    await notificationService.SendTicketConfirmationEmailAsync(dto);
+                }
+                else
+                {
+                    await _notificationService.SendTicketConfirmationEmailAsync(dto);
+                }
             }
             catch (Exception ex)
             {

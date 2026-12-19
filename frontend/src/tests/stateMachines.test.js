@@ -214,12 +214,12 @@ test('unpaidInvoicesReducer: blocks concurrent invoice mutations', () => {
   s = unpaidInvoicesReducer(s, { type: 'LOAD_SUCCESS' });
   assert.equal(s.listStatus, 'idle');
 
-  s = unpaidInvoicesReducer(s, { type: 'ACTION_START', action: { type: 'upload', invoiceKey: 'INV-1' } });
-  assert.equal(s.activeAction?.type, 'upload');
+  s = unpaidInvoicesReducer(s, { type: 'ACTION_START', action: { type: 'paypro', invoiceKey: 'INV-1' } });
+  assert.equal(s.activeAction?.type, 'paypro');
 
-  // Second concurrent action is ignored while upload is active
-  s = unpaidInvoicesReducer(s, { type: 'ACTION_START', action: { type: 'submit_proof', invoiceKey: 'INV-1' } });
-  assert.equal(s.activeAction?.type, 'upload');
+  // Second concurrent action is ignored while paypro checkout is active
+  s = unpaidInvoicesReducer(s, { type: 'ACTION_START', action: { type: 'verify', invoiceKey: 'INV-1' } });
+  assert.equal(s.activeAction?.type, 'paypro');
 
   s = unpaidInvoicesReducer(s, { type: 'ACTION_DONE' });
   assert.equal(s.activeAction, null);

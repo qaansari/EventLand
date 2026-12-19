@@ -1,26 +1,32 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
-  Copy,
   Clock,
   CheckCircle,
   AlertTriangle,
   ShieldCheck,
-  ExternalLink,
   Zap,
   RefreshCw
 } from 'lucide-react';
 import { bookingsApi, paymentsApi } from '../services/api';
-import PayProStatusTracker from './PayProStatusTracker';
 import { useToast } from '../context/ToastContext';
 import { useCaptcha } from '../context/CaptchaContext';
 import CloudflareTurnstile from './CloudflareTurnstile';
 import { useCheckoutMachine } from '../hooks/useCheckoutMachine';
 
+function normalizePakistaniMobile(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (digits.length === 13 && digits.startsWith('9203')) return digits.slice(2);
+  if (digits.length === 12 && digits.startsWith('923')) return `0${digits.slice(2)}`;
+  if (digits.length === 11 && digits.startsWith('03')) return digits;
+  if (digits.length === 10 && digits.startsWith('3')) return `0${digits}`;
+  return '';
+}
+
 export default function CheckoutModal({ event, selectedSeats, onClose, onBookingSuccess, onInvoiceCreated }) {
-  const { showSuccess, showError, showWarning } = useToast();
+  const { showSuccess, showError } = useToast();
   const { captchaToken, setCaptchaToken, consumeCaptchaToken, resetCaptcha, isCaptchaEnabled } = useCaptcha();
-  const { state, context, dispatch, pollStatus } = useCheckoutMachine();
+  const { state, context, dispatch } = useCheckoutMachine();
 
   const [feeQuote, setFeeQuote] = useState(null);
   const [quoteLoading, setQuoteLoading] = useState(false);
@@ -39,20 +45,10 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
     cnic: ''
   });
 
-  // Copy Feedback state
-  const [copiedField, setCopiedField] = useState(null);
-
   const formatTimer = (secs) => {
     const m = Math.floor(secs / 60);
     const s = secs % 60;
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  };
-
-  const copyToClipboard = (text, fieldName) => {
-    navigator.clipboard.writeText(text);
-    setCopiedField(fieldName);
-    showSuccess('Copied to Clipboard! 📋', `${fieldName}: ${text}`);
-    setTimeout(() => setCopiedField(null), 2500);
   };
 
   // Pricing calculations (memoized + synced with authoritative backend quote)
@@ -108,7 +104,7 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
         ticketTierId: ticketTierId,
         customerName: formData.name.trim(),
         customerEmail: formData.email.trim(),
-        customerPhone: formData.phone.trim(),
+        customerPhone: normalizePakistaniMobile(formData.phone) || formData.phone.trim(),
         quantity: selectedSeats.length || 1,
         paymentMethod: paymentMethod,
         selectedSeatIds: seatIds.length > 0 ? seatIds : null,
@@ -126,6 +122,11 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
     if (e && e.preventDefault) e.preventDefault();
     if (!formData.name || !formData.email || !formData.phone) {
       showError('Validation Error', 'Please fill out Name, Email, and Mobile Number.');
+      return;
+    }
+    const normalizedPhone = normalizePakistaniMobile(formData.phone);
+    if (!normalizedPhone) {
+      showError('Invalid Mobile Number', 'Please enter a valid 11-digit Pakistani mobile number (e.g. 03001234567).');
       return;
     }
     if (!loggedUser) {
@@ -163,7 +164,7 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
 
       // Save order metadata to localStorage for cross-tab or recovery
       try {
-        localStorage.setItem('last_order_number', voucher);
+        localStorage.setItem('last_order_number', bookingRefToUse);
         localStorage.setItem('last_booking_ref', bookingRefToUse);
         localStorage.setItem('last_event_title', event?.title || '');
       } catch { }
@@ -184,46 +185,27 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
         });
       }
 
-      // Open PayPro Click2Pay in a new tab while keeping EventLand's voucher + status tracker open
-      // so users are never stranded if a PayPro channel (e.g. Raast QR) errors out.
+      if (!paymentUrl) {
+        throw new Error('PayPro Marketplace URL was not returned. Please try again.');
+      }
+
       dispatch({
-        type: 'VOUCHER_ISSUED',
+        type: 'START_REDIRECT',
         payload: {
           booking,
+          paymentUrl,
           voucher,
-          paymentUrl: paymentUrl || null,
-          payproResponse: response,
-          expiresAt: response?.expiresAt || booking?.paymentExpiresAt || new Date(Date.now() + 1800000).toISOString()
+          payproResponse: response
         }
       });
 
-      if (paymentUrl) {
-        window.open(paymentUrl, '_blank', 'noopener,noreferrer');
-        showSuccess('PayPro Portal Opened 💳', 'Complete payment in the PayPro tab or use the 1Link Voucher below.');
-      } else {
-        showSuccess('PayPro Invoice Ready 💳', `PayPro Voucher #: ${voucher}`);
-      }
+      showSuccess('Redirecting to PayPro 💳', 'Taking you to PayPro Marketplace to complete your payment...');
+      window.location.assign(paymentUrl);
     } catch (err) {
       console.error('PayPro Checkout error:', err);
       resetCaptcha();
       dispatch({ type: 'FAIL', message: err.message || 'Failed to initiate PayPro Online Gateway session.' });
       showError('PayPro Gateway Error', err.message || 'Failed to initiate PayPro Online Gateway session.');
-    }
-  };
-
-  const handleManualStatusCheck = async () => {
-    try {
-      await pollStatus();
-      if (state === 'confirmed') {
-        showSuccess('Payment Confirmed! 🎉', 'Your payment was verified and tickets are confirmed!');
-        if (onBookingSuccess) {
-          onBookingSuccess({ ...(createdBooking || context.booking), status: 'Confirmed', paymentStatus: 'Paid' });
-        }
-      } else {
-        showWarning('Payment Pending ⏳', 'Payment has not been confirmed yet. If you have completed payment, please allow a moment and try again.');
-      }
-    } catch (err) {
-      showError('Status Check Failed', err.message || 'Could not verify payment status.');
     }
   };
 
@@ -368,6 +350,16 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', color: '#64748b', fontSize: '0.8rem' }}>
               <ShieldCheck size={14} color="#2dd4bf" /> 256-bit Bank Grade Encrypted Session
             </div>
+            {context.paymentUrl && (
+              <div style={{ marginTop: '1.25rem' }}>
+                <a
+                  href={context.paymentUrl}
+                  style={{ color: '#2dd4bf', fontSize: '0.85rem', fontWeight: 700, textDecoration: 'underline' }}
+                >
+                  Click here if you are not redirected automatically
+                </a>
+              </div>
+            )}
           </div>
         )}
 
@@ -494,180 +486,6 @@ export default function CheckoutModal({ event, selectedSeats, onClose, onBooking
               )}
             </button>
           </form>
-        )}
-
-        {/* --- STEP 3: PAYPRO INVOICE & STATUS TRACKER --- */}
-        {state === 'voucher_pending' && (
-          <div style={{ textAlign: 'center', padding: '1rem 0' }}>
-            <div style={{
-              width: '64px',
-              height: '64px',
-              borderRadius: '50%',
-              background: 'rgba(13, 148, 136, 0.2)',
-              border: '2px solid #2dd4bf',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              margin: '0 auto 1.25rem'
-            }}>
-              <CheckCircle size={36} color="#2dd4bf" />
-            </div>
-
-            <span className="badge badge-primary" style={{ marginBottom: '0.75rem', fontSize: '0.78rem' }}>
-              ⚡ PAYPRO ONLINE INVOICE GENERATED
-            </span>
-
-            <h3 style={{ fontSize: '1.45rem', fontWeight: 800, color: '#fff', marginBottom: '0.5rem' }}>
-              PayPro 1Pay Invoice Ready!
-            </h3>
-            <p style={{ fontSize: '0.88rem', color: '#94a3b8', maxWidth: '500px', margin: '0 auto 1.5rem', lineHeight: 1.5 }}>
-              Click the PayPro portal button below to pay online, or pay using the 1Link Consumer Voucher ID in any Pakistani banking app. If Raast QR is unavailable on PayPro, use the 1Link Consumer ID or JazzCash/Card.
-            </p>
-
-            {/* PayPro Voucher Box */}
-            <div style={{
-              background: 'linear-gradient(135deg, rgba(13, 148, 136, 0.15), rgba(15, 23, 42, 0.8))',
-              border: '1px solid rgba(45, 212, 191, 0.4)',
-              borderRadius: '16px',
-              padding: '1.25rem',
-              marginBottom: '1.5rem',
-              textAlign: 'center'
-            }}>
-              <div style={{ fontSize: '0.75rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.05em', fontWeight: 600, marginBottom: '0.3rem' }}>
-                PayPro Consumer Voucher / OTC Number
-              </div>
-              <div style={{ fontSize: '1.6rem', fontWeight: 900, color: '#2dd4bf', letterSpacing: '0.08em', marginBottom: '0.75rem' }}>
-                {context.voucherCode || payproResponse?.voucherCode || payproResponse?.otcVoucherCode || payproResponse?.invoiceId || createdBooking?.bookingRef || '1PAY-PAYPRO-01'}
-              </div>
-              <button
-                type="button"
-                onClick={() => copyToClipboard(context.voucherCode || payproResponse?.voucherCode || payproResponse?.otcVoucherCode || payproResponse?.invoiceId || createdBooking?.bookingRef, 'PayPro Consumer Voucher')}
-                style={{
-                  background: 'rgba(13, 148, 136, 0.25)',
-                  border: '1px solid rgba(45, 212, 191, 0.5)',
-                  borderRadius: '8px',
-                  color: '#2dd4bf',
-                  padding: '0.45rem 0.9rem',
-                  fontSize: '0.8rem',
-                  fontWeight: 700,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.4rem',
-                  cursor: 'pointer'
-                }}
-              >
-                <Copy size={14} /> Copy Voucher Number
-              </button>
-            </div>
-
-            {/* Direct PayPro 1Pay / Click2Pay Link */}
-            {(payproResponse?.paymentUrl || payproResponse?.connectUrl || payproResponse?.click2PayUrl || context.paymentUrl) && (
-              <div style={{ marginBottom: '1.5rem' }}>
-                <a
-                  href={payproResponse?.click2PayUrl || payproResponse?.paymentUrl || payproResponse?.connectUrl || context.paymentUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{
-                    padding: '0.9rem 1.5rem',
-                    background: 'linear-gradient(135deg, #0d9488, #047857)',
-                    borderRadius: '14px',
-                    color: '#fff',
-                    fontWeight: 800,
-                    fontSize: '1rem',
-                    textDecoration: 'none',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '0.6rem',
-                    boxShadow: '0 8px 24px rgba(13, 148, 136, 0.35)'
-                  }}
-                >
-                  <ExternalLink size={18} /> Pay Online Now via PayPro 1Pay Portal ↗
-                </a>
-              </div>
-            )}
-
-            {/* Invoice Summary Box */}
-            <div style={{
-              background: 'rgba(15, 23, 42, 0.7)',
-              border: '1px solid rgba(255, 255, 255, 0.1)',
-              borderRadius: '16px',
-              padding: '1.25rem',
-              textAlign: 'left',
-              marginBottom: '1.5rem'
-            }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.6rem', fontSize: '0.85rem' }}>
-                <span style={{ color: '#64748b' }}>Booking Reference:</span>
-                <strong style={{ color: '#2dd4bf' }}>{context.booking?.bookingRef || createdBooking?.bookingRef || payproResponse?.bookingRef || 'EVL-100001'}</strong>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.6rem', fontSize: '0.85rem' }}>
-                <span style={{ color: '#64748b' }}>Event:</span>
-                <span style={{ color: '#fff', fontWeight: 600 }}>{event.title}</span>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.6rem', fontSize: '0.85rem' }}>
-                <span style={{ color: '#64748b' }}>Customer:</span>
-                <span style={{ color: '#fff', fontWeight: 600 }}>{formData.name} ({formData.email})</span>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '1rem', fontWeight: 800, borderTop: '1px solid rgba(255, 255, 255, 0.08)', paddingTop: '0.6rem' }}>
-                <span style={{ color: '#fff' }}>Amount Payable:</span>
-                <span style={{ color: '#2dd4bf' }}>PKR {(payproResponse?.amount || totalPayable).toLocaleString()}</span>
-              </div>
-            </div>
-
-            {/* Live PayPro Status Tracker Widget */}
-            <div style={{ marginBottom: '1.5rem', textAlign: 'left' }}>
-              <PayProStatusTracker
-                orderNumber={createdBooking?.bookingRef || context.booking?.bookingRef || context.voucherCode || payproResponse?.bookingRef}
-                click2PayUrl={payproResponse?.click2PayUrl || payproResponse?.paymentUrl || payproResponse?.connectUrl || context.paymentUrl}
-                maxPollAttempts={0}
-                onStatusChange={(statusRes) => {
-                  if (statusRes && (statusRes.isPaid || statusRes.orderStatus === 'Paid' || statusRes.orderStatus === 'PAID')) {
-                    dispatch({ type: 'STATUS_CHECKED', status: 'paid' });
-                    showSuccess('Payment Confirmed! 🎉', 'Your payment was verified and tickets are confirmed!');
-                  }
-                }}
-              />
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-              <button
-                onClick={handleManualStatusCheck}
-                disabled={context.isCheckingStatus}
-                className="btn btn-primary"
-                style={{
-                  padding: '0.85rem',
-                  borderRadius: '12px',
-                  fontWeight: 800,
-                  fontSize: '0.95rem',
-                  background: 'linear-gradient(135deg, #0d9488, #0284c7)',
-                  border: 'none',
-                  color: '#fff',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '0.5rem',
-                  cursor: context.isCheckingStatus ? 'not-allowed' : 'pointer',
-                  opacity: context.isCheckingStatus ? 0.75 : 1
-                }}
-              >
-                {context.isCheckingStatus ? (
-                  <>
-                    <RefreshCw size={16} className="animate-spin" />
-                    <span>Verifying with PayPro...</span>
-                  </>
-                ) : (
-                  'I Have Paid — Verify Payment & Issue Tickets 🎟️'
-                )}
-              </button>
-              <button
-                onClick={onClose}
-                className="btn btn-outline-secondary"
-                style={{ padding: '0.75rem', borderRadius: '10px', fontSize: '0.9rem' }}
-              >
-                Close & View My Bookings
-              </button>
-            </div>
-          </div>
         )}
 
         {/* --- STEP 4: PAYMENT CONFIRMED / E-TICKETS READY --- */}

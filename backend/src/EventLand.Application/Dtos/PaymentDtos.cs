@@ -141,6 +141,12 @@ public record PayProReturnReceiptDto(
     string? PayProId,
     DateTimeOffset? PaidAt,
     DateTimeOffset? ExpiresAt,
-    string? Message = null
+    string? Message = null,
+    string? TicketId = null,
+    string? TicketNumber = null,
+    string? TicketTierName = null,
+    string? EventBanner = null,
+    int Quantity = 1,
+    IReadOnlyList<string>? Seats = null
 );
 

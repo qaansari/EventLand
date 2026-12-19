@@ -269,18 +269,18 @@ public class OrderService : IOrderService
             return true;
         }
 
-        order.MarkPaid(amountPaid, paymentMode, datePaid, DateTime.UtcNow);
-
-        await _dbContext.SaveChangesAsync(cancellationToken);
-
         try
         {
             await _paidHandler.OnOrderPaidAsync(order, cancellationToken);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error executing OnOrderPaidAsync handler for Order {OrderNumber}", orderNumber);
+            _logger.LogError(ex, "Order {OrderNumber} payment handler failed; order will not be marked Paid.", orderNumber);
+            return false;
         }
+
+        order.MarkPaid(amountPaid, paymentMode, datePaid, DateTime.UtcNow);
+        await _dbContext.SaveChangesAsync(cancellationToken);
 
         return true;
     }

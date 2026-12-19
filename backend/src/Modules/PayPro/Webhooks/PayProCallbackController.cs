@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
+using EventLand.Modules.PayPro.Client;
 using EventLand.Modules.PayPro.Dtos;
 using EventLand.Modules.PayPro.Entities;
 using EventLand.Modules.PayPro.Options;
@@ -31,17 +32,20 @@ public class PayProCallbackController : ControllerBase
     private readonly IPayProDbContext _dbContext;
     private readonly IOptionsMonitor<PayProOptions> _optionsMonitor;
     private readonly ILogger<PayProCallbackController> _logger;
+    private readonly IPayProApiClient? _apiClient;
 
     public PayProCallbackController(
         IOrderService orderService,
         IPayProDbContext dbContext,
         IOptionsMonitor<PayProOptions> optionsMonitor,
-        ILogger<PayProCallbackController> logger)
+        ILogger<PayProCallbackController> logger,
+        IPayProApiClient? apiClient = null)
     {
         _orderService = orderService;
         _dbContext = dbContext;
         _optionsMonitor = optionsMonitor;
         _logger = logger;
+        _apiClient = apiClient;
     }
 
     private PayProOptions _options => _optionsMonitor.CurrentValue;
@@ -135,7 +139,7 @@ public class PayProCallbackController : ControllerBase
         var matchedOrders = await _dbContext.Orders
             .AsNoTracking()
             .Where(o => invoiceIds.Contains(o.OrderNumber))
-            .Select(o => new { o.OrderNumber, o.Status, o.Amount })
+            .Select(o => new { o.OrderNumber, o.Status, o.Amount, o.PayProId })
             .ToDictionaryAsync(o => o.OrderNumber, StringComparer.OrdinalIgnoreCase, ct);
 
         // 5. Process each invoice ID idempotently
@@ -167,12 +171,47 @@ public class PayProCallbackController : ControllerBase
                     continue;
                 }
 
+                decimal verifiedAmount = existingOrder.Amount;
+                string paymentMode = "PayPro_Callback";
+                DateTime datePaid = DateTime.UtcNow;
+
+                // Server-to-server verification against PayPro API in live mode
+                if (_apiClient != null && !_options.IsDemo)
+                {
+                    var remote = await _apiClient.GetGeneralOrderStatusAsync(
+                        orderNumber: invoiceId,
+                        cpayId: existingOrder.PayProId,
+                        cancellationToken: ct);
+
+                    if (!remote.IsSuccess || !remote.IsPaid)
+                    {
+                        isSuccess = false;
+                        _logger.LogWarning("PayPro callback rejected: remote status for Invoice {InvoiceId} is not Paid (Success={Success}, Paid={Paid}).",
+                            invoiceId, remote.IsSuccess, remote.IsPaid);
+                        responseItems.Add(new PayProCallbackResponseItem("02", invoiceId, "Payment not confirmed by PayPro inquiry"));
+                        continue;
+                    }
+
+                    if (remote.AmountPaid > 0 && remote.AmountPaid < existingOrder.Amount)
+                    {
+                        isSuccess = false;
+                        _logger.LogError("PayPro callback amount mismatch for Invoice {InvoiceId}: expected {Expected}, got {Paid}.",
+                            invoiceId, existingOrder.Amount, remote.AmountPaid);
+                        responseItems.Add(new PayProCallbackResponseItem("02", invoiceId, "Amount paid does not match order amount"));
+                        continue;
+                    }
+
+                    if (remote.AmountPaid > 0) verifiedAmount = remote.AmountPaid;
+                    if (!string.IsNullOrWhiteSpace(remote.PaymentVia)) paymentMode = remote.PaymentVia;
+                    if (remote.DatePaid.HasValue) datePaid = remote.DatePaid.Value;
+                }
+
                 // Mark order as paid
                 var marked = await _orderService.MarkOrderPaidAsync(
                     orderNumber: invoiceId,
-                    amountPaid: existingOrder.Amount,
-                    paymentMode: "PayPro_Callback",
-                    datePaid: DateTime.UtcNow,
+                    amountPaid: verifiedAmount,
+                    paymentMode: paymentMode,
+                    datePaid: datePaid,
                     cancellationToken: ct);
 
                 if (marked)

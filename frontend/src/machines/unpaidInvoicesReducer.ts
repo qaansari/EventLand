@@ -1,8 +1,7 @@
 export type UnpaidInvoiceAction =
   | null
   | { type: 'paypro'; invoiceKey: string }
-  | { type: 'upload'; invoiceKey: string }
-  | { type: 'submit_proof'; invoiceKey: string };
+  | { type: 'verify'; invoiceKey: string };
 
 export interface UnpaidInvoicesState {
   listStatus: 'idle' | 'loading' | 'error';

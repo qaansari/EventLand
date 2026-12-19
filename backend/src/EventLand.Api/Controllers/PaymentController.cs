@@ -134,7 +134,10 @@ public class PaymentController : ControllerBase
 
         // 1. Resolve booking by BookingRef or PaymentTransaction ProviderOrderId / ProviderTransactionId
         var booking = await _context.Bookings
+            .AsSplitQuery()
             .Include(b => b.Event).ThenInclude(e => e!.Venue)
+            .Include(b => b.TicketTier)
+            .Include(b => b.BookingSeats).ThenInclude(bs => bs.Seat)
             .Include(b => b.PaymentTransactions)
             .FirstOrDefaultAsync(b => !b.IsDeleted && (
                 b.BookingRef == targetRef ||
@@ -156,7 +159,10 @@ public class PaymentController : ControllerBase
                 {
                     // Reload booking state from database
                     booking = await _context.Bookings
+                        .AsSplitQuery()
                         .Include(b => b.Event).ThenInclude(e => e!.Venue)
+                        .Include(b => b.TicketTier)
+                        .Include(b => b.BookingSeats).ThenInclude(bs => bs.Seat)
                         .Include(b => b.PaymentTransactions)
                         .FirstOrDefaultAsync(b => b.Id == booking.Id, cancellationToken) ?? booking;
                 }
@@ -187,6 +193,12 @@ public class PaymentController : ControllerBase
             }
         }
 
+        var seatLabels = booking.BookingSeats
+            .Select(bs => bs.Seat?.Label)
+            .Where(l => !string.IsNullOrWhiteSpace(l))
+            .Select(l => l!)
+            .ToList();
+
         var receipt = new PayProReturnReceiptDto(
             Success: true,
             BookingRef: booking.BookingRef,
@@ -204,7 +216,13 @@ public class PaymentController : ControllerBase
             PayProId: paidTx?.ProviderTransactionId,
             PaidAt: paidTx?.PaidAt,
             ExpiresAt: booking.PaymentExpiresAt,
-            Message: isPaid ? "Payment confirmed successfully." : "Payment is pending or processing."
+            Message: isPaid ? "Payment confirmed successfully." : "Payment is pending or processing.",
+            TicketId: isPaid ? booking.BookingRef : null,
+            TicketNumber: isPaid ? booking.BookingRef : null,
+            TicketTierName: booking.TicketTier?.Name,
+            EventBanner: booking.Event?.Banner,
+            Quantity: booking.Quantity,
+            Seats: seatLabels
         );
 
         return Ok(receipt);

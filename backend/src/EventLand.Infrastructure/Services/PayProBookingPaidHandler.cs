@@ -8,6 +8,8 @@ using EventLand.Application.Common.Interfaces;
 using EventLand.Application.Interfaces;
 using EventLand.Domain.Entities;
 using EventLand.Domain.Enums;
+using EventLand.Domain.Exceptions;
+using EventLand.Domain.StateMachines;
 using EventLand.Modules.PayPro.Entities;
 using EventLand.Modules.PayPro.Services;
 using Microsoft.EntityFrameworkCore;
@@ -24,19 +26,22 @@ public class PayProBookingPaidHandler : IPayProOrderPaidHandler
     private readonly INotificationService _notificationService;
     private readonly ILogger<PayProBookingPaidHandler> _logger;
     private readonly EventLand.Application.Common.EventLandTelemetry? _telemetry;
+    private readonly ICacheService? _cacheService;
 
     public PayProBookingPaidHandler(
         IApplicationDbContext context,
         IBookingService bookingService,
         INotificationService notificationService,
         ILogger<PayProBookingPaidHandler> logger,
-        EventLand.Application.Common.EventLandTelemetry? telemetry = null)
+        EventLand.Application.Common.EventLandTelemetry? telemetry = null,
+        ICacheService? cacheService = null)
     {
         _context = context;
         _bookingService = bookingService;
         _notificationService = notificationService;
         _logger = logger;
         _telemetry = telemetry;
+        _cacheService = cacheService;
     }
 
     public async Task OnOrderPaidAsync(Order order, CancellationToken cancellationToken = default)
@@ -67,6 +72,19 @@ public class PayProBookingPaidHandler : IPayProOrderPaidHandler
             return;
         }
 
+        if (booking.State is BookingState.Expired or BookingState.Cancelled or BookingState.Rejected or BookingState.Refunded)
+        {
+            _logger.LogCritical(
+                "LATE_PAYMENT_ANOMALY: Refusing to auto-confirm Booking {BookingRef} in state {State} via PayPro webhook/reconciliation.",
+                booking.BookingRef, booking.State);
+            throw new InvalidStateTransitionException(
+                nameof(Booking),
+                booking.State.ToString(),
+                BookingState.Confirmed.ToString(),
+                BookingStateMachine.TriggerPayProSuccess,
+                $"Cannot confirm late PayPro payment for Booking '{booking.BookingRef}' in state '{booking.State}'.");
+        }
+
         var now = DateTimeOffset.UtcNow;
 
         booking.PayProSuccess(now, "PayProWebhook", order.PayProId ?? order.OrderNumber);
@@ -77,12 +95,28 @@ public class PayProBookingPaidHandler : IPayProOrderPaidHandler
         }
         booking.VerifiedAt = now;
 
-        // Permanently confirm reserved seats
-        foreach (var bs in booking.BookingSeats)
+        // Permanently confirm reserved seats with atomic concurrency guard
+        var seatIds = booking.BookingSeats.Select(bs => bs.SeatId).ToList();
+        if (seatIds.Count > 0)
         {
-            if (bs.Seat != null && bs.Seat.Status != SeatStatus.Booked)
+            var bookedRows = await _context.Seats
+                .Where(s => seatIds.Contains(s.Id) && (s.Status == SeatStatus.Available || s.Status == SeatStatus.Reserved) && !s.IsDeleted)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(seat => seat.Status, SeatStatus.Booked)
+                    .SetProperty(seat => seat.State, SeatState.Booked)
+                    .SetProperty(seat => seat.UpdatedAt, now), cancellationToken);
+
+            if (bookedRows != seatIds.Count)
             {
-                bs.Seat.Book(now);
+                throw new SeatAlreadyBookedException(
+                    booking.EventId,
+                    seatIds,
+                    $"One or more seats for booking '{booking.BookingRef}' were already booked by another transaction.");
+            }
+
+            foreach (var bs in booking.BookingSeats)
+            {
+                bs.Seat?.Book(now);
             }
         }
 
@@ -112,6 +146,12 @@ public class PayProBookingPaidHandler : IPayProOrderPaidHandler
         }
 
         await _context.SaveChangesAsync(cancellationToken);
+
+        if (seatIds.Count > 0 && _cacheService != null)
+        {
+            await _cacheService.ReleaseSeatsAsync(booking.EventId, seatIds, null);
+            await _cacheService.ClearEventCacheAsync(booking.EventId);
+        }
 
         // Send confirmation email / e-ticket
         try

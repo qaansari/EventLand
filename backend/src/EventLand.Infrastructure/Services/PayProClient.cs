@@ -264,6 +264,8 @@ public class PayProClient : IPayProClient, IDisposable
         }
 
         var digits = buffer[..count];
+        if (digits.Length == 13 && digits.StartsWith("9203"))
+            return new string(digits[2..]);
         if (digits.Length == 12 && digits.StartsWith("923"))
             return string.Concat("0", digits[2..]);
         if (digits.Length == 11 && digits.StartsWith("03"))
@@ -313,7 +315,7 @@ public class PayProClient : IPayProClient, IDisposable
                 CustomerMobile = CleanPakistaniPhone(customerPhone),
                 CustomerEmail = customerEmail ?? "",
                 CustomerAddress = "Pakistan",
-                Ecommerce_return_url = !string.IsNullOrWhiteSpace(returnUrl) ? returnUrl : (opts.ReturnUrl ?? "")
+                Ecommerce_return_url = !string.IsNullOrWhiteSpace(returnUrl) ? returnUrl.Trim() : (opts.ReturnUrl?.Trim() ?? string.Empty)
             }
         };
 
@@ -553,12 +555,10 @@ public class PayProClient : IPayProClient, IDisposable
 
         var second = doc.RootElement[1];
         var orderStatus = second.TryGetProperty("OrderStatus", out var os) ? os.GetString() ?? "" : "";
-        var amtPaid = second.TryGetProperty("OrderAmountPaid", out var ap) && ap.TryGetDecimal(out var pVal) ? pVal : 0m;
-        var amtPayable = second.TryGetProperty("AmountPayable", out var ay) && ay.TryGetDecimal(out var pyVal) ? pyVal : 0m;
+        var amtPaid = TryGetDecimalFlexible(second, "OrderAmountPaid");
+        var amtPayable = TryGetDecimalFlexible(second, "AmountPayable");
         var datePaidStr = second.TryGetProperty("DatePaid", out var dp) ? dp.GetString() : null;
-        DateTimeOffset? datePaid = DateTimeOffset.TryParse(datePaidStr, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsedDate)
-            ? parsedDate
-            : null;
+        DateTimeOffset? datePaid = TryParsePayProDate(datePaidStr);
 
         return new PayProOrderStatusResult(
             IsSuccess: true,
@@ -570,6 +570,48 @@ public class PayProClient : IPayProClient, IDisposable
             DatePaid: datePaid,
             Description: description
         );
+    }
+
+    private static decimal TryGetDecimalFlexible(JsonElement obj, string propertyName)
+    {
+        if (!obj.TryGetProperty(propertyName, out var prop))
+            return 0m;
+
+        if (prop.ValueKind == JsonValueKind.Number && prop.TryGetDecimal(out var numVal))
+            return numVal;
+
+        if (prop.ValueKind == JsonValueKind.String)
+        {
+            var raw = prop.GetString()?.Replace(",", "").Trim();
+            if (decimal.TryParse(raw, NumberStyles.Any, CultureInfo.InvariantCulture, out var strVal))
+                return strVal;
+        }
+
+        return 0m;
+    }
+
+    private static DateTimeOffset? TryParsePayProDate(string? dateStr)
+    {
+        if (string.IsNullOrWhiteSpace(dateStr))
+            return null;
+
+        string[] formats =
+        [
+            "dd/MM/yyyy",
+            "dd/MM/yyyy HH:mm:ss",
+            "MM/dd/yyyy",
+            "MM/dd/yyyy HH:mm:ss",
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-ddTHH:mm:ss",
+            "yyyy-MM-ddTHH:mm:ssZ"
+        ];
+
+        if (DateTimeOffset.TryParseExact(dateStr.Trim(), formats, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var exact))
+            return exact;
+
+        return DateTimeOffset.TryParse(dateStr, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed)
+            ? parsed
+            : null;
     }
 
     public void Dispose()

@@ -54,6 +54,11 @@ export default function PayProReturnPage({
         const isFailed = (receipt.status || '').toLowerCase() === 'failed' || (receipt.status || '').toLowerCase() === 'cancelled';
 
         if (isPaid) {
+          try {
+            localStorage.removeItem('last_order_number');
+            localStorage.removeItem('last_booking_ref');
+            localStorage.removeItem('last_event_title');
+          } catch { /* ignore */ }
           setViewState({ type: 'paid', receipt });
         } else if (isFailed) {
           setViewState({ type: 'failed', receipt, message: receipt.message || 'Payment was declined or cancelled.' });
@@ -127,12 +132,12 @@ export default function PayProReturnPage({
     if (typeof window === 'undefined') return;
 
     const params = new URLSearchParams(window.location.search);
-    const ordId = params.get('ordId') 
-      || params.get('orderNumber') 
-      || params.get('orderId') 
-      || params.get('bookingRef') 
-      || localStorage.getItem('last_order_number') 
-      || localStorage.getItem('last_booking_ref') 
+    const ordId = params.get('bookingRef')
+      || params.get('ordId')
+      || params.get('orderNumber')
+      || params.get('orderId')
+      || localStorage.getItem('last_booking_ref')
+      || localStorage.getItem('last_order_number')
       || '';
 
     const statusParam = (params.get('status') || '').toLowerCase();
@@ -192,49 +197,53 @@ export default function PayProReturnPage({
     };
   }, [viewState.type, orderNumber, fetchReceipt]);
 
+  const buildTicketPayload = useCallback((receipt) => {
+    const ticketRef = receipt.ticketId || receipt.ticketNumber || receipt.bookingRef;
+    return {
+      id: ticketRef,
+      ticketId: ticketRef,
+      ticketNumber: receipt.ticketNumber || receipt.bookingRef,
+      bookingRef: receipt.bookingRef,
+      eventTitle: receipt.eventTitle,
+      venueName: receipt.venueName,
+      venue: receipt.venueName,
+      eventBanner: receipt.eventBanner,
+      banner: receipt.eventBanner,
+      ticketTierName: receipt.ticketTierName,
+      quantity: receipt.quantity || 1,
+      seatCount: receipt.quantity || (receipt.seats || []).length || 1,
+      seats: Array.isArray(receipt.seats) ? receipt.seats.map((label) => ({ label })) : [],
+      attendeeName: receipt.customerName || 'Pass Holder',
+      paymentStatus: 'Paid',
+      status: 'Paid',
+      totalAmount: receipt.amount ?? receipt.totalAmount ?? 0,
+      totalPaid: receipt.amount ?? receipt.totalAmount ?? 0,
+      qrCode: receipt.qrCode,
+      customerEmail: receipt.maskedEmail
+    };
+  }, []);
+
   // Auto-open E-Ticket window once payment is confirmed on return page
   useEffect(() => {
-    if (viewState.type !== 'paid' || !onViewTicket || !viewState.receipt?.ticketId) return undefined;
+    if (viewState.type !== 'paid' || !onViewTicket || !viewState.receipt) return undefined;
     const receipt = viewState.receipt;
+    if (!(receipt.ticketId || receipt.bookingRef)) return undefined;
     const timer = setTimeout(() => {
-      onViewTicket({
-        id: receipt.ticketId,
-        ticketId: receipt.ticketId,
-        ticketNumber: receipt.ticketNumber || receipt.bookingRef,
-        bookingRef: receipt.bookingRef,
-        eventTitle: receipt.eventTitle,
-        venueName: receipt.venueName,
-        paymentStatus: 'Paid',
-        status: 'Paid',
-        totalAmount: receipt.totalAmount,
-        qrCode: receipt.qrCode,
-        customerEmail: receipt.maskedEmail
-      });
+      onViewTicket(buildTicketPayload(receipt));
     }, 1500);
     return () => clearTimeout(timer);
-  }, [viewState, onViewTicket]);
+  }, [viewState, onViewTicket, buildTicketPayload]);
 
   const handleManualRecheck = () => {
     if (!orderNumber) return;
+    pollCountRef.current = 0;
     fetchReceipt(orderNumber, true);
   };
 
   const handleViewTicketClick = () => {
     const receipt = viewState.type === 'paid' ? viewState.receipt : null;
-    if (onViewTicket && receipt?.ticketId) {
-      onViewTicket({
-        id: receipt.ticketId,
-        ticketId: receipt.ticketId,
-        ticketNumber: receipt.ticketNumber || receipt.bookingRef,
-        bookingRef: receipt.bookingRef,
-        eventTitle: receipt.eventTitle,
-        venueName: receipt.venueName,
-        paymentStatus: 'Paid',
-        status: 'Paid',
-        totalAmount: receipt.totalAmount,
-        qrCode: receipt.qrCode,
-        customerEmail: receipt.maskedEmail
-      });
+    if (onViewTicket && receipt && (receipt.ticketId || receipt.bookingRef)) {
+      onViewTicket(buildTicketPayload(receipt));
     } else if (onNavigateTickets) {
       onNavigateTickets();
     }
